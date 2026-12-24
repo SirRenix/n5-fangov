@@ -256,7 +256,7 @@ window.n5mock = (() => {
 		if (p === '/api/preview') { const j = opt.json || {}, sp = j.span === '7d' ? '7d' : '24h', min = sp === '7d' ? 10080 : 1440, pre = j.preset && presets[j.preset];
 			if (j.preset && !pre) return fail('unknown preset ' + j.preset, 404);
 			const res = { span: sp, step: sp === '7d' ? 300 : 60, order: cfg.channel.map(c => c.name), channels: {},
-				note: 'Target duty from the recorded temperatures with the rules of the daemon; no feedback: more air would have lowered the temperatures, so the preview shows rather too much duty, never too little. The ramp is not modelled.' + (sp === '7d' ? ' 7 d works on 5-min means: hysteresis and min_on barely act, short peaks vanish.' : '') };
+				note: 'Target duty from the recorded temperatures with the rules of the daemon; no feedback: more air would have lowered the temperatures, so the preview tends to show too much duty. Every point is a mean: short peaks, and an assist boost they started, can be missing. The ramp is not modelled.' + (sp === '7d' ? ' Over 7 d hysteresis and min_on barely act.' : '') };
 			const pts = history(min, 0, true);
 			cfg.channel.forEach(hc => { const n = hc.name, c = (j.channels || []).find(x => x.name === n) || pre && pre.ch.find(x => +x.pwm === +hc.pwm) || hc, a = cfg.assist.find(x => x.channel === n), on = !!a && (j.assist && n in j.assist ? j.assist[n] : a.enabled);
 				const series = pts.map(pt => { const g = sv('hwmon:amdgpu:temp1', pt.ts) + (Q.get('assist') === '1' ? 14 : 0), b = on ? Math.round(Math.max(0, Math.min(45, (g - 50) / 8 * 45))) : 0;

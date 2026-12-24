@@ -182,15 +182,19 @@ func SetKey(raw []byte, section, key, value string) []byte {
 
 // ReplaceChannels returns raw with every [[channel]] table replaced by
 // MarshalChannels(chans), everything else byte-identical (comments,
-// [[schedule]], [[assist]], [alert], password_hash, key order). A channel block runs
-// from its header line to its last key line before the next top-level
+// [[schedule]], [[assist]], [alert], password_hash, key order). A channel
+// block runs from its header line to its last key line before the next top-level
 // header that is not a channel table (or EOF): the blank and comment
 // lines between that key and the next header stay, so a comment above a
 // [[channel]] header or above the section that follows keeps its place.
 // The new tables go where the first block was (a comment right above it
 // still reads as the channel heading), or at the end of the file when
-// there was none. An inline `channel = [{…}]` at the top level is not a
-// header and is not touched; callers verify the result with Parse.
+// there was none. Blank lines between two channel tables with nothing
+// else between them go with the tables, so repeated writes (scheduled
+// presets) do not pile them up.
+// The dashboard follows the same rule (spliceTables in app.js). An inline
+// `channel = [{…}]` at the top level is not a header and is not touched;
+// callers verify the result with Parse.
 func ReplaceChannels(raw []byte, chans []Channel) []byte {
 	text := string(raw)
 	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
@@ -221,6 +225,14 @@ func ReplaceChannels(raw []byte, chans []Channel) []byte {
 		switch {
 		case isHeader && name == "channel":
 			closeBlock()
+			for j := i - 1; j >= 0 && (removed[j] || strings.TrimSpace(lines[j]) == ""); j-- {
+				if removed[j] { // only blank lines up to the block before
+					for k := j + 1; k < i; k++ {
+						removed[k] = true
+					}
+					break
+				}
+			}
 			start, last = i, i
 		case isHeader && strings.HasPrefix(name, "channel."):
 			if start < 0 {
@@ -354,24 +366,26 @@ func replaceValue(line, val string) string {
 }
 
 // tableHeader parses a `[name]` or `[[name]]` line into its table name
-// (trailing comment allowed); ok is false for anything else.
+// (trailing comment allowed); ok is false for anything else — also for
+// the element lines of a multi-line array (`[45, 85],` in a curve), which
+// start with a bracket but have a comma inside or behind it.
 func tableHeader(line string) (name string, ok bool) {
 	t := strings.TrimSpace(line)
-	if !strings.HasPrefix(t, "[") {
-		return "", false
-	}
+	open, closing := "[", "]"
 	if strings.HasPrefix(t, "[[") {
-		end := strings.Index(t, "]]")
-		if end < 0 {
-			return "", false
-		}
-		return strings.TrimSpace(t[2:end]), true
+		open, closing = "[[", "]]"
 	}
-	end := strings.IndexByte(t, ']')
-	if end < 0 {
+	t, ok = strings.CutPrefix(t, open)
+	if !ok {
 		return "", false
 	}
-	return strings.TrimSpace(t[1:end]), true
+	name, rest, ok := strings.Cut(t, closing)
+	name, rest = strings.TrimSpace(name), strings.TrimSpace(rest)
+	if !ok || name == "" || (rest != "" && rest[0] != '#') ||
+		(strings.Contains(name, ",") && !strings.ContainsAny(name, `"'`)) {
+		return "", false
+	}
+	return name, true
 }
 
 // assignedKey returns the bare key of a `key = value` line ("" for

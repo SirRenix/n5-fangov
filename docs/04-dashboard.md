@@ -269,9 +269,9 @@ Check a change against the recorded history before you apply it. Nothing is appl
 - *24 h / 7 d* switches the span (1-min or 5-min means). Below the chart a table per
   channel, columns *recorded* and *with the change*, rows *mean duty*, *P95 / max*, *≥ 200*
   (minutes) and *assist active* (minutes), then the note what the preview cannot show — no feedback (more air would have lowered
-  the temperatures, so the preview shows rather too much duty), no ramp, past
-  overrides only in the recorded line; for 7 d, that hysteresis and min_on barely act
-  on 5-min means. Per channel the limits of its computation follow (an assist source
+  the temperatures, so the preview tends to show too much duty), no short peaks (every
+  point is a mean, so an assist boost of a minute or two can be missing), no ramp, past
+  overrides only in the recorded line; for 7 d, that hysteresis and min_on barely act. Per channel the limits of its computation follow (an assist source
   missing from the history, a mixed composite sensor judged on its maximum). A channel
   without a preview, or a failed request, greys its chart out. The preview is a module
   the page loads on the first open; if that fails, the panel shows *Preview unavailable*

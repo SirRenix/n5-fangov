@@ -314,11 +314,15 @@ boost}], summary: {actual, preview}, error?, measured?, notes[]?}}}`. `actual` i
 assist on: the effect measured on 16.11.2026, labelled as measured, not predicted.
 
 What the preview cannot show (`note`): feedback — more air would have lowered the
-temperatures, so it shows rather too much duty, never too little; the ramp
+temperatures, so it tends to show too much duty; short peaks — every point is a mean
+(1 min on `24h`, 5 min on `7d`), so an assist boost that a short peak started can be
+missing and the preview shows too little there; the ramp
 (`step_up`/`step_down`); past overrides, failsafe and sensor errors, which only the
-recorded line carries. On `7d` hysteresis and `min_on` barely act on 5-min means and
-short peaks vanish. Also on `24h` a point is the mean of the 10-s cycles of its minute,
-so hysteresis and `min_on` act on means, not on single readings. A ceiling of a
+recorded line carries. Hysteresis and `min_on` act on the means, not on single readings;
+on `7d` they barely act. The first point starts at the hysteresis-held temperature the
+daemon had there, read back from the recorded duty; at the reading where the
+duty does not give it (a ramp, a `min_on` hold, an assist boost, usually also an override
+or a curve changed since). A ceiling of a
 composite sensor is judged on the recorded maximum against the lowest part ceiling
 (the history keeps no per-part readings), so a mixed composite (an NVMe and an HDD) can
 show 255 where the daemon would not.

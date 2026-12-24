@@ -12,6 +12,38 @@ drove the 0.3.1 work is `docs/AUDIT.md` (code) and `docs/DESIGN-AUDIT.md`
 (dashboard); the reviews of the 0.4.0 redesign are referenced as `C01`… (code) and
 `D01`… (design), the findings of its release gate as `G1`…`G12`, in the 0.4.0 section.
 
+## [0.7.0-rc3] — 2026-12-24
+
+rc2 plus the findings of a month on the reference host: two pages that dropped comments
+from `config.toml`, a preview that started one hysteresis step off, and the current Go
+security release. The regulation is unchanged. Release candidate: 0.7.0 follows with this
+code after a short check on the reference host.
+
+### Fixed
+
+- ***Apply to daemon* and saving the schedules deleted comments (BACKLOG #64).** Comments
+  between the last key of a `[[channel]]` (`[[schedule]]`) table and the next table were
+  dropped, and the tables moved to the end of the file. Both pages now follow the rule of
+  the preset switch: comments between the tables and the place in the file stay. A comment
+  *inside* a table is still replaced together with the table. A text lost this way is
+  still in Settings → *Config versions* while its version is kept.
+- **A preset switch deleted all comments when a curve was written over several lines.** The
+  lines of the array were taken for table headers; the result did not parse, so the file
+  was rewritten from the parsed config. It is now edited in place. Repeated switches also no longer add blank lines between the channel tables.
+- **Preview: wrong start value with `hysteresis` (BACKLOG #65).** It started at the first
+  recorded temperature instead of the value the daemon was holding, and could stay one
+  hysteresis step off over the whole span. It now reads the held value back from the
+  recorded duty.
+- **Preview: the note said "never too little" (BACKLOG #66).** Every point is a mean, so
+  a short peak, and an assist boost of a minute or two that it started, can be missing.
+  Note and documentation say so.
+
+### Security
+
+- Toolchain pinned to **Go 1.26.12** (`go.mod`): fixes GO-2026-7037, -7039, -7049, -7051
+  and -7052 in the standard library, which `govulncheck` reports as reachable in the rc2
+  binary (two of them through the certificate upload, which needs an admin sign-in).
+
 ## [0.7.0-rc2] — 2026-11-22
 
 All six 0.7.0 points: rc1 plus config versions with diff and undo (point 4), preview and
@@ -1702,7 +1734,8 @@ of `v0.2.0`.
   security review `H1`–`H3`, `M1`–`M4`, `L1`–`L6` (Host header, CSRF, socket mode 0750,
   body limits, …).
 
-[Unreleased]: https://github.com/SirRenix/n5-fangov/compare/v0.7.0-rc2...HEAD
+[Unreleased]: https://github.com/SirRenix/n5-fangov/compare/v0.7.0-rc3...HEAD
+[0.7.0-rc3]: https://github.com/SirRenix/n5-fangov/releases/tag/v0.7.0-rc3
 [0.7.0-rc2]: https://github.com/SirRenix/n5-fangov/releases/tag/v0.7.0-rc2
 [0.7.0-rc1]: https://github.com/SirRenix/n5-fangov/releases/tag/v0.7.0-rc1
 [0.6.0]: https://github.com/SirRenix/n5-fangov/releases/tag/v0.6.0

@@ -235,7 +235,7 @@ func hddOnly(mod func(*config.Channel)) config.Config {
 
 func previewOf(t *testing.T, cfg config.Config, p []history.Point, ceil int) PreviewChannel {
 	t.Helper()
-	in := PreviewInput{Config: cfg, Running: map[string]string{"hdd": "drivetemp:max"}, Points: p, Span: PreviewSpanDay}
+	in := PreviewInput{Config: cfg, Running: hddOnly(nil).Channels, Points: p, Span: PreviewSpanDay}
 	if ceil > 0 {
 		in.Ceiling = func(config.Channel) (int, []sensor.PartCeiling) { return ceil, nil }
 	}
@@ -325,6 +325,62 @@ func TestPreviewRules(t *testing.T) {
 	})
 }
 
+// TestPreviewSeedHeld: the preview starts at the held temperature the loop
+// had at the first point, read back from the recorded duty (BACKLOG #65:
+// 40 °C recorded with duty 99 = the curve at a held 39 °C, hysteresis 2);
+// without a usable duty it starts at the reading.
+func TestPreviewSeedHeld(t *testing.T) {
+	run := hddOnly(func(c *config.Channel) {
+		c.Curve = [][2]int{{30, 65}, {42, 110}, {50, 180}, {55, 255}}
+		c.Critical, c.Hysteresis = 60, 2
+	})
+	// as recorded on the reference host: 40 °C held at 39, then a real step
+	hist := func(duty ...int) []history.Point {
+		p := pts([]float64{40, 40, 40, 41, 41, 39}, nil)
+		for i := range p {
+			p[i].Duty["hdd"] = duty[min(i, len(duty)-1)]
+		}
+		return p
+	}
+	draft := func(mod func(*config.Channel)) config.Config {
+		cfg := run
+		cfg.Channels = []config.Channel{run.Channels[0]}
+		mod(&cfg.Channels[0])
+		return cfg
+	}
+	same := draft(func(*config.Channel) {})
+	calc := func(cfg config.Config, p []history.Point) []int {
+		return previews(t, ComputePreview(PreviewInput{Config: cfg, Running: run.Channels, Points: p, Span: PreviewSpanDay}).Channels["hdd"])
+	}
+	wantSeq(t, "held 39", calc(same, hist(99)), []int{99, 99, 99, 106, 106, 99})
+	wantSeq(t, "held = reading", calc(same, hist(103)), []int{103, 103, 103, 103, 103, 103})
+	wantSeq(t, "held 41", calc(same, hist(106)), []int{106, 106, 106, 106, 106, 99})
+	// the held temperature carries over to a draft curve on the same sensor
+	wantSeq(t, "draft curve", calc(draft(func(c *config.Channel) { c.Curve = [][2]int{{30, 65}, {40, 165}, {55, 255}} }), hist(99)), []int{155, 155, 155, 171, 171, 155})
+	cold := []int{103, 103, 103, 103, 103, 103}
+	wantSeq(t, "override duty", calc(same, hist(200)), cold)
+	wantSeq(t, "duty still moving", calc(same, hist(99, 101)), cold)
+	boosted := hist(99)
+	boosted[0].Assist = map[string]int{"hdd": 5}
+	wantSeq(t, "assist boost", calc(same, boosted), cold)
+	// min_on: a hold (duty 110 from 42 °C, 40 °C held) may cover the first
+	// points; the duty counts only once it outlasts min_on and one step
+	run.Channels[0].MinOn = 3 * time.Minute
+	held := draft(func(*config.Channel) {})
+	wantSeq(t, "hold running", calc(held, hist(110, 110, 110, 110, 103)), cold)
+	wantSeq(t, "outlasts min_on", calc(held, hist(99)), []int{99, 99, 99, 106, 106, 106})
+	run.Channels[0].MinOn = 0
+	if held, ok := seedHeld(same.Channels[0], PreviewInput{Running: run.Channels, Points: hist(99)[:1]}, 60); ok {
+		t.Errorf("one point: seeded %d", held)
+	}
+	if _, ok := seedHeld(draft(func(c *config.Channel) { c.Sensor = "k10temp" }).Channels[0], PreviewInput{Running: run.Channels, Points: hist(99)}, 60); ok {
+		t.Error("another sensor in the draft: seeded")
+	}
+	if _, ok := seedHeld(draft(func(c *config.Channel) { c.Hysteresis = 0 }).Channels[0], PreviewInput{Running: run.Channels, Points: hist(99)}, 60); ok {
+		t.Error("no hysteresis: seeded")
+	}
+}
+
 func TestPreviewSummaryAndWeek(t *testing.T) {
 	cfg := hddOnly(nil)
 	p := pts([]float64{36, 40, 44, 46, 46}, nil) // 105 165 225 255 255
@@ -338,7 +394,7 @@ func TestPreviewSummaryAndWeek(t *testing.T) {
 	if s.Actual.Mean != 127.5 || s.Actual.Max != 210 || s.Actual.Min200 != 1 || s.Actual.AssistMin != 1 || pc.Series[1].Actual != nil {
 		t.Errorf("actual line %+v", s.Actual)
 	}
-	res := ComputePreview(PreviewInput{Config: cfg, Running: map[string]string{"hdd": "drivetemp:max"}, Points: p, Span: PreviewSpanWeek})
+	res := ComputePreview(PreviewInput{Config: cfg, Running: cfg.Channels, Points: p, Span: PreviewSpanWeek})
 	if res.Span != "7d" || res.Step != 300 || res.Channels["hdd"].Summary.Preview.Min200 != 15 {
 		t.Errorf("week: %s %d %+v", res.Span, res.Step, res.Channels["hdd"].Summary)
 	}
@@ -350,7 +406,7 @@ func TestPreviewSummaryAndWeek(t *testing.T) {
 func TestPreviewMeasuredNote(t *testing.T) {
 	cfg := hddOnly(nil)
 	cfg.Assists = []config.Assist{{Channel: "hdd", Enabled: true, Sources: []config.AssistSource{{Sensor: gpuID, Start: 50, Full: 58, Boost: 45}}}}
-	in := PreviewInput{Config: cfg, Running: map[string]string{"hdd": "drivetemp:max"}, Points: pts([]float64{40}, []float64{55}), Span: PreviewSpanDay,
+	in := PreviewInput{Config: cfg, Running: cfg.Channels, Points: pts([]float64{40}, []float64{55}), Span: PreviewSpanDay,
 		HDD: func(c config.Channel) bool { return c.Sensor == "drivetemp:max" }}
 	if m := ComputePreview(in).Channels["hdd"].Measured; m != PreviewMeasured || m[:len("Measured, not predicted")] != "Measured, not predicted" {
 		t.Errorf("measured %q", m)
@@ -379,7 +435,7 @@ func TestPreviewNotes(t *testing.T) {
 		t.Errorf("assist off: %q", pc.Notes)
 	}
 	mixed := hddOnly(func(c *config.Channel) { c.Sensor = "nvme:max,drivetemp:max" })
-	in := PreviewInput{Config: mixed, Running: map[string]string{"hdd": mixed.Channels[0].Sensor}, Points: pts([]float64{40}, nil), Span: PreviewSpanDay,
+	in := PreviewInput{Config: mixed, Running: mixed.Channels, Points: pts([]float64{40}, nil), Span: PreviewSpanDay,
 		Ceiling: func(c config.Channel) (int, []sensor.PartCeiling) {
 			return 65, sensor.PartCeilings(c.Sensor, 0, nil)
 		}}
@@ -387,7 +443,7 @@ func TestPreviewNotes(t *testing.T) {
 		t.Errorf("mixed composite: %q", n)
 	}
 	in.Config = hddOnly(func(c *config.Channel) { c.Sensor = "drivetemp:max,disk:sda" }) // two HDD parts: one ceiling, no note
-	in.Running = map[string]string{"hdd": in.Config.Channels[0].Sensor}
+	in.Running = in.Config.Channels
 	in.Ceiling = func(c config.Channel) (int, []sensor.PartCeiling) {
 		return 65, []sensor.PartCeiling{{ID: "drivetemp:max", Ceiling: 65}, {ID: "disk:sda", Ceiling: 65}}
 	}

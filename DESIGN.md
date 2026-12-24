@@ -558,14 +558,22 @@ no second copy of the rules:
   assist source or another channel names it), any other id from `extra[<id>]`; a draft
   sensor in neither → `error: "sensor not in history"`. A point without a reading is
   `forget()` (like a sensor error), a gap of more than 1.5 steps starts a fresh channel
-  (like a restart). The ceiling is judged on the recorded value against the lowest part
+  (like a restart). The very first point starts at the hysteresis-held temperature the
+  loop had there: `seedHeld` reads it back from the recorded duty through the **running**
+  curve (whole degrees first, less than the hysteresis from the reading) and falls back to
+  the reading when the duty does not say it — another sensor in the draft, a duty that
+  does not stay the same for `min_on` and one step (a ramp, a hold that may be running), an
+  assist boost, no match. Without it a channel that sits
+  one degree above its held value for days is off by that step all the way (BACKLOG #65).
+  The ceiling is judged on the recorded value against the lowest part
   ceiling (the history keeps no parts; no exact alternative without per-part history),
   so a mixed composite can show 255 where the loop would not — that channel gets a
   `notes[]` line, as does an enabled assist source missing from the history (adds 0;
   never recorded, or missing at N points with its first recorded time). Overrides,
   failsafe and the slew are not part of it; the recorded line carries them. The input
   is the tier, not the cycles: in production a 1-min point is the mean of six 10-s
-  cycles, so hysteresis and `min_on` act on means; the equality tests
+  cycles, so hysteresis and `min_on` act on means and a short assist boost can be missing
+  (the reference host, 24 h: 6 recorded assist minutes, 0 in the preview); the equality tests
   (`TestPreviewMatchesLoop`, `…ErrorsAndGap` with sensor errors and a restart,
   `TestPreviewDraftMatchesLoop` with a draft and a preset) run the loop at 60 s so a
   cycle is a point.
@@ -1410,8 +1418,9 @@ Every channel of the mock state carries `ceiling` (cpu 100, ssd 85, hdd 65) and
   wording of `check`; `ceilingWarnings`, shown with the apply result, never blocks). The channel card
   header `pwmN · sensor` carries the tooltip `ceiling M °C (built-in floor below critical)`.
   Apply re-reads the config first (`loadConfig`: `[dashboard]`, `[alert]`,
-  `[[schedule]]` may have changed), then `stripChannels(cfgRaw)` — every `[[channel]]`
-  block dropped up to the next table header of any kind (`TOML_HDR`) — plus
+  `[[schedule]]` may have changed), then `spliceTables(cfgRaw, 'channel', …)` — the rule of
+  `config.ReplaceChannels`: a `[[channel]]` block runs from its header to its last key
+  line, comments behind it stay, the new tables go where the first block was — with
   `tomlChannel` per channel (`sensor` as an array for a composite, `hysteresis`/`min_on`
   omitted at their defaults) → `PUT /api/config?strict=1`; 202 shows the restart notice,
   warnings outside the channel tables are listed; notice and warnings survive the editor
@@ -1462,11 +1471,11 @@ Every channel of the mock state carries `ceiling` (cpu 100, ssd 85, hdd 65) and
   dirty indicator, leave-page guard `scGuard` from `go`, sign-out and `beforeunload`
   guards). Client validation: preset set, `HH:MM` both on a windowed entry, from ≠ to,
   one fallback, ≤ 16 entries; errors in `#sc-err` (`role="alert"`). Save = fresh raw
-  config → `stripSchedules` (`[[schedule]]` blocks dropped up to the next header of any
-  kind) + `tomlSchedule` per entry (`from`/`to` only when windowed, `days` only when not
+  config → `spliceTables(cfgRaw, 'schedule', …)` (as in the curve editor: comments between the
+  tables and their place in the file stay) with `tomlSchedule` per entry (`from`/`to` only when windowed, `days` only when not
   every day) → `PUT /api/config?strict=1`; 200 toast, 202 restart notice, 400 the
-  server's errors (`TestScheduleEditorKeepsOtherTables`; the strip regexps are run in Go
-  against sample TOML). Status card: active entry, next switch (`<time>` absolute +
+  server's errors (`TestScheduleEditorKeepsOtherTables`; `spliceTables` runs
+  under node against sample TOML, for channels compared with `config.ReplaceChannels`). Status card: active entry, next switch (`<time>` absolute +
   `in …` + preset, `no preset (no fallback)`, `none within 8 days`), last switch (relative,
   absolute on hover) with `ok` or its error in `--crit` (also as a warn notice); both
   absolutes in the host zone + abbreviation (`hostAbs`, the clock's offset `hostOff`; the

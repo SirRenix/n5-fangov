@@ -1425,6 +1425,20 @@ func TestReplaceChannels(t *testing.T) {
 	if got != want {
 		t.Errorf("spread:\n--- got\n%s\n--- want\n%s", got, want)
 	}
+	// a curve written over several lines belongs to its table: the element
+	// lines are no headers, with and without a comma behind them
+	multi := "[[channel]]\nname = \"cpu\"\npwm = 1\nsensor = \"k10temp\"\ncurve = [\n  [45, 85], # low\n  [80, 255]\n]\ncritical = 88\n# behind\n\n[alert]\ntransport = \"log\"\n"
+	got = string(ReplaceChannels([]byte(multi), chans[:1]))
+	if want = string(MarshalChannels(chans[:1])) + "# behind\n\n[alert]\ntransport = \"log\"\n"; got != want {
+		t.Errorf("multi-line curve:\n--- got\n%s\n--- want\n%s", got, want)
+	}
+	// a second write of the same tables changes nothing: no blank lines pile up
+	again := ReplaceChannels([]byte(src), chans)
+	for range 5 {
+		if next := ReplaceChannels(again, chans); string(next) != string(again) {
+			t.Fatalf("not idempotent:\n--- got\n%s\n--- want\n%s", next, again)
+		}
+	}
 	// a block at the end of the file, the last line without a newline
 	got = string(ReplaceChannels([]byte("[daemon]\ninterval = \"10s\"\n\n[[channel]]\nname = \"a\"\npwm = 1\nsensor = \"k10temp\""), chans[:1]))
 	if want = "[daemon]\ninterval = \"10s\"\n\n" + string(MarshalChannels(chans[:1])); got != want {
