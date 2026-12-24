@@ -135,10 +135,12 @@ listed in [CHANGELOG.md](../CHANGELOG.md). `make` overrides it with `git describ
 
 ## Release workflow
 
-`git tag -a vX.Y.Z` on a verified commit, then `make release NOTES="…"` (on a clean tag,
-gh CLI signed in) creates the GitHub release with the static binary and its sha256; the
-releases page linked from the About page is maintained this way, one entry per tag. The
-version literal is bumped in the release commit and nowhere else. The
+The release commit bumps the version literal (nowhere else) and adds the section
+`## [X.Y.Z] — date` to the changelog. After the merge, an annotated tag `vX.Y.Z` on the
+merge commit starts `.github/workflows/release.yml`: tests, static binary with its sha256,
+the `.deb` with the same binary, and the GitHub release with the first paragraphs of that
+section as notes. It stops when the tag differs from the version literal or the section
+is missing. `make release NOTES="…"` is the manual way (clean tag, gh CLI signed in). The
 [release install](01-install.md#from-a-github-release) consumes exactly these assets.
 
 ## Licence

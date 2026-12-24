@@ -12,6 +12,35 @@ drove the 0.3.1 work is `docs/AUDIT.md` (code) and `docs/DESIGN-AUDIT.md`
 (dashboard); the reviews of the 0.4.0 redesign are referenced as `C01`… (code) and
 `D01`… (design), the findings of its release gate as `G1`…`G12`, in the 0.4.0 section.
 
+## [0.7.0] — 2026-12-25
+
+New since 0.6.0: **assist** (another hot part raises a fan), a **preview** of a change
+against the recorded history, **event markers** in the charts, **full cooling** for ten
+minutes at one click, and **config versions** with diff and undo. The regulation without
+an `[[assist]]` table is unchanged; existing configs run as they are.
+
+The daemon code equals 0.7.0-rc3, which runs on the reference host since 2026-12-24 and
+came up by itself after a cold boot into kernel 7.0.14-36 on 2026-12-25 (driver
+0.2.1+sr3). The hardware status of the N5 Pro stays `experimental`. The details are in the
+sections of the three release candidates below.
+
+### Fixed
+
+- **Dashboard header in two lines.** With the *Full cooling* button the right side of the
+  header wrapped on a phone and, with a certificate warning, in a window of 1280 px; while
+  full cooling ran, the title was covered on a phone. The profile title now gives way
+  first, and a phone shows the driver chip only while it is yellow.
+- Health page: the gap below the *Checks* card was missing.
+
+### Changed
+
+- **Release workflow:** a tag must name the version in `internal/version/version.go` and
+  have its own section here, otherwise nothing is published. A tag set on an older commit
+  would have published old code under the new number, and `v0.7.0` without a section would
+  have taken the notes of a release candidate.
+- Screenshots regenerated, new: Health, assist, preview, full cooling, config versions.
+  `shots.mjs` sets the clock, so two runs show the same values.
+
 ## [0.7.0-rc3] — 2026-12-24
 
 rc2 plus the findings of a month on the reference host and of a review of the whole code:
@@ -1754,7 +1783,8 @@ of `v0.2.0`.
   security review `H1`–`H3`, `M1`–`M4`, `L1`–`L6` (Host header, CSRF, socket mode 0750,
   body limits, …).
 
-[Unreleased]: https://github.com/SirRenix/n5-fangov/compare/v0.7.0-rc3...HEAD
+[Unreleased]: https://github.com/SirRenix/n5-fangov/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/SirRenix/n5-fangov/releases/tag/v0.7.0
 [0.7.0-rc3]: https://github.com/SirRenix/n5-fangov/releases/tag/v0.7.0-rc3
 [0.7.0-rc2]: https://github.com/SirRenix/n5-fangov/releases/tag/v0.7.0-rc2
 [0.7.0-rc1]: https://github.com/SirRenix/n5-fangov/releases/tag/v0.7.0-rc1

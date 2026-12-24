@@ -27,6 +27,11 @@ const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
 const { sessionId: S } = await send('Target.attachToTarget', { targetId, flatten: true });
 await send('Page.enable', {}, S);
 await send('Runtime.enable', {}, S);
+// the mock derives every reading from the clock: each page load starts at the same moment (Tue 2026-12-22 13:32:45 CET), so
+// two runs show the same values; warm enough there for the assist boost of &assist=1
+await send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Berlin' }, S);
+await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const D = Date, off = 1797942765000 - D.now(), now = () => D.now() + off;
+	window.Date = class extends D { constructor(...a) { a.length ? super(...a) : super(now()); } static now() { return now(); } }; })()` }, S);
 
 const evalJS = async (expr) => { const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }, S); if (r.exceptionDetails) throw new Error('JS: ' + JSON.stringify(r.exceptionDetails.exception?.description || r.exceptionDetails.text)); return r.result.value; };
 const hideToasts = () => evalJS(`document.querySelectorAll('.toast').forEach(t => t.remove()); 1`);
@@ -143,6 +148,23 @@ try {
 	await setLS(LS);
 	// 27 certificate warning chip in the header (expires soon), crop
 	await nav('?mock=1&user=1&tls=soon'); await shot('27-header-cert-warning.png', { clip: { x: 0, y: 0, width: 1280, height: 60 } });
+	// 29 health page: checks, kernel gate, driver and daemon, recent events
+	await nav('?mock=1&user=1#health'); await shot('29-health.png');
+	// 30 assist on the hdd card, switched on with a warm GPU: value line with the boost
+	await nav('?mock=1&user=1&assist=1#fans');
+	await evalJS(`(()=>{const card=[...document.querySelectorAll('#fan-cards .fan')].find(c=>/hdd/.test(c.textContent)); card.scrollIntoView(); scrollBy(0, -64); return 1;})()`); await shot('30-fans-assist.png', { view: true });
+	// 31 preview: assist switched off, then the recorded duty vs. assist on, opened from the card
+	await evalJS(`(()=>{const card=[...document.querySelectorAll('#fan-cards .fan')].find(c=>/hdd/.test(c.textContent)); [...card.querySelectorAll('[role=switch]')].pop().click(); return 1;})()`); await sleep(900);
+	await clickText('#fan-cards button', 'Compare with assist'); await sleep(1500);
+	await evalJS(`(()=>{const h=[...document.querySelectorAll('h2')].find(x=>/^Preview hdd: recorded vs/.test(x.textContent)); if(!h) throw new Error('31: preview not open'); h.closest('.card').scrollIntoView(); scrollBy(0, -64); return 1;})()`); await shot('31-preview.png', { view: true });
+	// 32 full cooling running: the header with the time left, the tiles in mode PANIC
+	await nav('?mock=1&user=1&panic=1'); await shot('32-full-cooling.png', { view: true });
+	// 33 config versions: one apply on the Fans page (critical +1), then Settings → Show versions → Diff of the text before it
+	await nav('?mock=1&user=1#fans');
+	await evalJS(`(()=>{const c=document.querySelector('#fan-cards input[type=number][min="30"]'); c.value=String(+c.value+1); c.dispatchEvent(new Event('input',{bubbles:true})); return 1;})()`);
+	await click('#cv-apply'); await sleep(900); await evalJS(`location.hash = '#settings/st-versions'; 1`); await sleep(600);
+	await click('#vs-show'); await sleep(900); await clickText('#st-versions button', 'Diff'); await sleep(500);
+	await evalJS(`document.getElementById('st-versions').scrollIntoView(); 1`); await shot('33-config-versions.png', { view: true });
 	// 28 home-assistant tiles: 28-home-assistant-tiles.png is a static asset from a real Home Assistant (README), not generated here
 	console.log('done');
 } catch (e) { console.error('FAILED', e); process.exitCode = 1; }

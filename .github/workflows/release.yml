@@ -1,8 +1,8 @@
 # Release on every tag v*: build the static linux/amd64 binary from the tag,
 # run the tests, package the .deb, and publish a GitHub release with the
 # binary, its sha256 and the package. A hyphen in the tag (v0.3.0-beta.5,
-# v1.0.0-rc1) marks a pre-release. Release notes come from CHANGELOG.md
-# (the section for the version) when present, else from the tag message.
+# v1.0.0-rc1) marks a pre-release. The tag must match internal/version/version.go
+# and have its own section in CHANGELOG.md, which gives the release notes.
 name: release
 
 on:
@@ -36,6 +36,15 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           case "$ver" in *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT";; *) echo "prerelease=false" >> "$GITHUB_OUTPUT";; esac
+      # The tag must name the version the tagged source carries: a tag set on an older
+      # commit (before the merge) would publish old code under the new number.
+      - name: tag matches the source
+        env:
+          VER: ${{ steps.v.outputs.version }}
+        run: |
+          src=$(sed -n 's/^var Version = "\(.*\)"$/\1/p' internal/version/version.go)
+          [ "$src" = "$VER" ] || { echo "::error::tag v$VER, but internal/version/version.go says '$src' - tagged the wrong commit?"; exit 1; }
+          grep -qF "## [$VER] " CHANGELOG.md || { echo "::error::CHANGELOG.md has no section [$VER]"; exit 1; }
       - name: test
         run: go vet ./... && go test -count=1 ./...
       - name: build
@@ -67,17 +76,14 @@ jobs:
         env:
           VER: ${{ steps.v.outputs.version }}
         run: |
-          if [ -f CHANGELOG.md ] && grep -q "^## \[\?$VER" CHANGELOG.md; then
-            awk -v v="$VER" '
-              index($0, "## [" v) == 1 || index($0, "## " v) == 1 { on=1; next }
-              on && /^## / { exit }
-              on && /^### / { exit }
-              on { print }' CHANGELOG.md > notes.md
-            # the section's summary only (everything before its first ### heading); the details stay in CHANGELOG.md
-            printf '\nFull list of changes: [CHANGELOG.md](https://github.com/SirRenix/n5-fangov/blob/%s/CHANGELOG.md)\n' "${GITHUB_REF_NAME}" >> notes.md
-          else
-            git tag -l --format='%(contents)' "${GITHUB_REF_NAME}" > notes.md
-          fi
+          # the section of exactly this version ("[0.7.0]" is not "[0.7.0-rc3]"), its summary only
+          # (everything before its first ### heading); the details stay in CHANGELOG.md
+          awk -v h="## [$VER] " '
+            index($0, h) == 1 { on=1; next }
+            on && /^##/ { exit }
+            on { print }' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "::error::section [$VER] of CHANGELOG.md has no summary"; exit 1; }
+          printf '\nFull list of changes: [CHANGELOG.md](https://github.com/SirRenix/n5-fangov/blob/%s/CHANGELOG.md)\n' "${GITHUB_REF_NAME}" >> notes.md
           printf '\n---\nStatic linux/amd64 binary (`CGO_ENABLED=0`, `-trimpath`), built from tag `%s` by GitHub Actions; verify with `sha256sum -c`.\n' "${GITHUB_REF_NAME}" >> notes.md
           cat notes.md
       - name: publish

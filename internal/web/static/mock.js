@@ -2,7 +2,7 @@
 // Flags: &user=1 &auth=none &tls=off|file|soon|fallback &tab= &syserr=1 &reject=1 &restart=1 &expire=1 &schedfail=1 &pwm4=1 &lag=1 &down=1 &ceiling=1 &assist=1
 'use strict';
 window.n5mock = (() => {
-	const Q = new URLSearchParams(location.search), t0 = Date.now() / 1000, MV = '0.4.2', PRE = MV.split('-')[1] || '';
+	const Q = new URLSearchParams(location.search), t0 = Date.now() / 1000, MV = '0.7.0', PRE = MV.split('-')[1] || '';
 	const interp = (curve, t) => { if (!curve.length) return 0; if (t <= curve[0][0]) return curve[0][1];
 		for (let i = 1; i < curve.length; i++) if (t <= curve[i][0]) { const [t0, d0] = curve[i - 1], [t1, d1] = curve[i]; return t1 === t0 ? d1 : d0 + (d1 - d0) * (t - t0) / (t1 - t0); }
 		return curve[curve.length - 1][1]; };
@@ -132,8 +132,8 @@ window.n5mock = (() => {
 	// full cooling: &panic=1 starts with 9 min left, &pnoff=1 refuses it
 	let PN = Q.get('panic') ? Math.floor(t0 + 540) : 0; const PNO = Q.get('pnoff') ? 'profile monitor: n5-fangov only reads the sensors here, it does not drive the fans' : undefined;
 	// &drv=pending: module reload due; &drv=ro: read-only driver
-	const DRV = { module: 'minisforum_n5_it5571', loaded: true, version: '0.2.1+sr2', srcversion: 'CDDEDE26904251994A0DE35', mode: Q.get('drv') === 'ro' ? 'write-disabled' : 'write-enabled', expected: '0.2.1+sr2', pending: false };
-	if (Q.get('drv') === 'pending') Object.assign(DRV, { version: '0.2.1+sr1', srcversion: '22C5CA61EBD0012B034369B', pending: true });
+	const DRV = { module: 'minisforum_n5_it5571', loaded: true, version: '0.2.1+sr3', srcversion: '1F34C0D951CB0937C489768', mode: Q.get('drv') === 'ro' ? 'write-disabled' : 'write-enabled', expected: '0.2.1+sr3', pending: false };
+	if (Q.get('drv') === 'pending') Object.assign(DRV, { version: '0.2.1+sr2', srcversion: 'CDDEDE26904251994A0DE35', pending: true });
 	// &ceiling=1: hdd above its ceiling (65): 255, critical, ceiling_hit, an alert
 	const CEIL = { cpu: 100, ssd: 85, hdd: 65, pcie: 100 }, ceilHit = Q.get('ceiling') === '1';
 	if (ceilHit) newAlert({ ts: Math.floor(t0 - 40), kind: 'ceiling', msg: 'hdd: drivetemp:max,disk:sda at 66.5C reached the ceiling 65C (critical 56C) -> 255' });
@@ -184,7 +184,7 @@ window.n5mock = (() => {
 			disks: [['nvme0n1', 'Example NVMe 1000GB', 1000204886016, 0, 'nvme', 'disk:nvme0n1'], ['nvme1n1', 'Example NVMe 1000GB', 1000204886016, 0, 'nvme', 'ssd', 2], ['nvme2n1', 'Example NVMe 2000GB', 2000398934016, 0, 'nvme', 'disk:nvme2n1'],
 				['sda', 'EX HDD 20TB', 20000588955648, 1, 'sata', 'disk:sda'], ['sdb', 'EX HDD 20TB', 20000588955648, 1, 'sata', 'hdd', 1], ['sdc', 'EX HDD 8TB', 8001563222016, 1, 'sata', 'disk:sdc'], ['sdd', 'EX SATA SSD 1TB', 1000204886016, 0, 'sata', '']]
 				.map(([name, model, size_bytes, rot, transport, s, off]) => ({ name, model, size_bytes, rotational: !!rot, transport, temp_c: SENS[s] ? sv(s, now) : s ? +(temp(s, now) + off).toFixed(1) : null, sensor: SENS[s] ? s : '' })) },
-		fan_controller: { profile: 'n5pro', hwmon: '/sys/class/hwmon/hwmon14', module: 'minisforum_n5_it5571', module_version: '0.2.0' },
+		fan_controller: { profile: 'n5pro', hwmon: '/sys/class/hwmon/hwmon14', module: 'minisforum_n5_it5571', module_version: '0.2.1+sr3' },
 		collected: Math.floor(now), static_at: Math.floor(t0), errors: Q.get('syserr') ? ['lspci: exec: "lspci": executable file not found in $PATH (device names from ids only)'] : [] });
 	const openapi = () => ({ openapi: '3.1.0', info: { title: 'n5-fangov API', version: MV }, servers: [{ url: '/' }],
 		components: { securitySchemes: { bearer: { type: 'http', scheme: 'bearer' }, basic: { type: 'http', scheme: 'basic' }, cookie: { type: 'apiKey', in: 'cookie', name: 'n5fangov_session' } } },
@@ -202,7 +202,7 @@ window.n5mock = (() => {
 		if (p === '/api/version') return ok({ name: 'n5-fangov', version: MV, prerelease: PRE, auth: M.auth, tls: T.mode !== 'off',
 			limits: { min_hdd_override: 60, critical_min: 30, critical_max: 150, curve_points_max: 8, dashboard_sensors_max: 8, password_min: 8, password_max: 128, hysteresis_max: 10, min_on_max_s: 3600, ceiling_min: 30 } });
 		if (p === '/api/about') return ok({ name: 'n5-fangov', version: MV, prerelease: PRE, license: 'GPL-2.0-only', license_url: 'https://www.gnu.org/licenses/old-licenses/gpl-2.0.html',
-			repo: GH + 'SirRenix/n5-fangov', author: 'SirRenix', author_url: GH + 'SirRenix', go: M.in ? 'go1.25.1' : '',
+			repo: GH + 'SirRenix/n5-fangov', author: 'SirRenix', author_url: GH + 'SirRenix', go: M.in ? 'go1.26.12' : '',
 			credits: [['SirRenix/minisforum-n5pro-fan-proxmox', 'DKMS package of the kernel driver with downstream patches and the test kit'], ['ltdstudio/minisforum-n5-it5571', 'upstream kernel driver the package is based on'], ['Sl0thC0der/proxfansx', 'dashboard idea; nct67xx/it87xx profiles']].map(([name, note]) => ({ name, url: GH + name, note })) });
 		if (p === '/api/openapi.json') return ok(openapi());
 		if (M.in && M.exp && now - t0 > 15 && p === '/api/state') { M.in = M.exp = false; return fail('unauthorized', 401); } // &expire=1: session dies once after 15 s
