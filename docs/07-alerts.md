@@ -151,7 +151,7 @@ the routing in one place; the PVE stack has its own webhook and Gotify targets.
 | `profile` | no fan controller detected at start (sent by `check` in `ExecStartPre`, by `serve` outside the unit) | no regulation, fans stay with EC/BIOS | 30 min (start alert) |
 | `driver` | on a board the driver writes on (N5 PRO/F8NAA, N5/F8NAA), the driver is loaded read-only (pwm nodes hidden; the message names the reason from `/sys/module/minisforum_n5_it5571/parameters`) or missing (module not installed, not built for this kernel, or not loaded). Sent by `check` in `ExecStartPre` (under the unit `serve` never starts then), by `serve` outside the unit | no regulation, fans stay with the EC; the daemon does not fall back to monitoring | 30 min (start alert, shared by `check` and `serve`) |
 | `start` | controller could not start, or the daemon started without its pwm writer lock (lock error other than a running `validate`/`test`) | see message; without the lock regulation runs | 30 min (start alert) |
-| `web` | TLS set-up or listener failed | dashboard disabled, regulation continues | 30 min (start alert) |
+| `web` | TLS set-up failed, or the listener could not be opened for 2 minutes | TLS: dashboard disabled; listener: retried until it opens; regulation continues | 30 min (start alert) |
 | `tls` | `tls = "file"` pair unreadable | automatic certificate served, mode `auto (fallback from file)` | 30 min (start alert) |
 | `kernel` | DKMS module missing for a bootable kernel, or its version differs from the installed package (`check --after-update`) | printed on the apt output; nothing changes until the reboot | 30 min (own stamp) |
 | `restart` / `failed` | unit failed and came back / stayed down (onfailure unit) | — | 30 min (own stamp) |

@@ -924,7 +924,7 @@ const validateCurves = (chs = edState) => { const errs = []; for (const c of chs
 on('#cv-apply', 'click', async () => {
 	for (const k in ED) ED[k].sort(); const errs = validateCurves();
 	if (errs.length) return cvNotice('Not applied — fix these first:\n' + errs.join('\n'), 'err');
-	await loadConfig(); // fresh raw: [dashboard], [alert], [[schedule]] may have changed since the last read
+	if (!await loadConfig()) return cvNotice('Not applied — the current config could not be read; your edits are kept.', 'err'); // fresh raw: [dashboard], [alert], [[schedule]] may have changed since the last read
 	const body = spliceTables(cfgRaw, 'channel', edState.map(tomlChannel).join('\n'));
 	try { const r = await api('/api/config?strict=1', { method: 'PUT', body, headers: { 'Content-Type': 'application/toml' } });
 		const cw = ceilingWarnings(), warn = (r.body && Array.isArray(r.body.warnings) && r.body.warnings.length ? 'Config warnings outside the channel tables:\n' + r.body.warnings.join('\n') + '\n' : '') + cw.join('\n');
@@ -1092,12 +1092,12 @@ async function loadSchedules() { if (!signedIn()) return; // the 60 s poll never
 		scStat = s.body || {}; scNames = (ps.body || []).map(p => p.name); renderScStatus();
 		if (!scDirty) { scState = (scStat.entries || []).map(e => ({ preset: e.preset || '', from: e.from || '', to: e.to || '', days: (e.days || []).filter(d => SC_DAYS.includes(d)), fallback: !!e.fallback, active: !!e.active })); scBuild(); }
 		else if (!$('#sc-tbl tbody').rows.length) scBuild(); // scStash restored after a sign-in: the table is still empty
-	} catch (e) { if (e.status === 401) return; scStat = scState = null; scSetDirty(false); kv($('#sc-kv'), [['scheduler', e.status === 501 ? 'unavailable (501)' : e.message]]); scNotice(''); scBuild(); } }
+	} catch (e) { if (e.status === 401) return; if (scDirty && scState && e.status !== 501) return scNotice('Not refreshed: ' + e.message + ' — your edits are kept.', 'warn'); scStat = scState = null; scSetDirty(false); kv($('#sc-kv'), [['scheduler', e.status === 501 ? 'unavailable (501)' : e.message]]); scNotice(''); scBuild(); } }
 on('#sc-add', 'click', () => { if (!scState) return; scState.push({ preset: scNames[0] || '', from: '', to: '', days: [], fallback: false }); scSetDirty(1); scBuild([scState.length - 1, 'select']); });
 on('#sc-revert', 'click', () => { scSetDirty(false); scErr(''); loadSchedules(); toast('Reverted', ''); });
 on('#sc-save', 'click', async () => { if (!scState) return; const errs = scValidate();
 	if (errs.length) return scErr('Not saved — fix these first:\n' + errs.join('\n'), 'err');
-	await loadConfig(); // splice into the file as it is now
+	if (!await loadConfig()) return scErr('Not saved — the current config could not be read; your edits are kept.', 'err'); // splice into the file as it is now
 	const body = spliceTables(cfgRaw, 'schedule', scState.map(tomlSchedule).join('\n'));
 	try { const r = await api('/api/config?strict=1', { method: 'PUT', body, headers: { 'Content-Type': 'application/toml' } });
 		const warn = r.body && Array.isArray(r.body.warnings) && r.body.warnings.length ? 'Config warnings:\n' + r.body.warnings.join('\n') : '';
@@ -1187,8 +1187,8 @@ function renderProfiles() {
 // loading & polling
 async function loadConfig() {
 	try { const r = await api('/api/config'); const b = r.body;
-		cfgRaw = b.raw || ''; cfg = b.config || { channel: [] };
-	} catch (e) { if (e.status !== 401) toast('config: ' + e.message, 'err'); }
+		cfgRaw = b.raw || ''; cfg = b.config || { channel: [] }; return true;
+	} catch (e) { if (e.status !== 401) toast('config: ' + e.message, 'err'); return false; }
 }
 // a reset bumps the generation; a late answer of the old load is dropped
 let histGen = 0;

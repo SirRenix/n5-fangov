@@ -147,11 +147,17 @@ func webhookClient() *http.Client {
 
 // redactErr strips the full URL out of an error text (net/http and
 // net/url errors repeat it, query included) so a log line never carries
-// a key that sits in the query. The chain stays (errors.Is finds the
-// context error behind it).
+// a key that sits in the query. A *url.Error carries the URL as net/url
+// writes it, which need not be the text of the config (upper-case scheme,
+// unescaped characters), so it is rebuilt from its parts. The chain stays
+// (errors.Is finds the context error behind it).
 func redactErr(err error, full string) error {
 	if err == nil || full == "" {
 		return err
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		return &redactedErr{msg: fmt.Sprintf("%s %q: %v", ue.Op, RedactURL(full), redactErr(ue.Err, full)), err: err}
 	}
 	txt := err.Error()
 	if !strings.Contains(txt, full) {

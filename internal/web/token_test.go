@@ -717,3 +717,27 @@ func TestTokensSurviveCredentialChange(t *testing.T) {
 	e.withDeps(t, auth, func(d *Deps) { d.TokenFile = file })
 	wantCode(t, e.do(t, "GET", "/api/sensors", "", bearer(secret)), 200)
 }
+
+// TestAuthFailureLogIsOneLine: the request path is percent-decoded, so a
+// rejected request could otherwise write log lines of its own.
+func TestAuthFailureLogIsOneLine(t *testing.T) {
+	e := newEnv(t, AuthConfig{Mode: "basic", User: "admin", PasswordHash: PasswordHash("admin", "pw")})
+	const path = "/api/x%0A2026-12-24%2000:00:00%20web:%20forged"
+	wantCode(t, e.do(t, "GET", path, "", basicAuth("admin", "wrong")), 401)
+	wantCode(t, e.do(t, "GET", path, "", bearer("n5t_nope")), 401)
+	logs := e.logLines()
+	if strings.Count(logs, `\n2026-12-24 00:00:00 web: forged"`) != 2 || strings.Contains(logs, "\n2026-12-24") {
+		t.Errorf("log: %q", logs)
+	}
+}
+
+// TestTokenAccountRefusalIs403: the store's refusal of a sign-in change by
+// a token is a 403 on every whole-file write.
+func TestTokenAccountRefusalIs403(t *testing.T) {
+	if got := storeStatus(fmt.Errorf("write config.toml: %w", ErrTokenAccount)); got != 403 {
+		t.Errorf("storeStatus = %d", got)
+	}
+	e := newEnv(t, AuthConfig{Mode: "none"})
+	e.cfg.saveErr = ErrTokenAccount
+	wantError(t, e.do(t, "PUT", "/api/config", string(e.cfg.raw), csrf), 403, "cannot change [web] auth")
+}

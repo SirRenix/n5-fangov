@@ -73,7 +73,7 @@ Cumulative; `read` is the default when a token is created.
 |---|---|
 | `read` | `GET` on `version`, `about`, `session`, `openapi.json`, `state`, `history`, `history.csv`, `system`, `sensors`, `profiles`, `presets`, `presets/{name}`, `alerts`, `dashboard`, `schedules`, `tls` (info only, not the certificate downloads), `driver`, `health` |
 | `control` | `read` + `PUT`/`DELETE /api/override/{name}`, `POST /api/presets/{name}/apply`, `PUT /api/dashboard`, `POST /api/alerts/ack` |
-| `admin` | everything the dashboard can do **except** token and account management |
+| `admin` | everything the dashboard can do **except** token and account management; a config write that changes `[web]` `auth`, `user` or `password_hash` is refused with 403 |
 
 No token, `admin` included, can reach `/api/tokens*`, `/api/account/*`, `/api/login` or
 `/api/logout` (403): tokens are created, listed and revoked by a browser session or

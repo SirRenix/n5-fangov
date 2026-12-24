@@ -261,7 +261,9 @@ the API page ([Scopes](12-api.md#scopes)).
 **What no token can do:** `/api/tokens*`, `/api/account/*`, `/api/login` and
 `/api/logout` answer 403 to every token, `admin` included. A leaked admin token cannot
 mint new tokens, change the password or rename the user; those need a browser session
-or Basic auth. Nor can any token, session or password **run a command on the host**:
+or Basic auth. The same holds for writes of the whole file (`PUT /api/config`, import,
+restore of a version): a token that changes `[web]` `auth`, `user` or `password_hash` there
+gets 403. Nor can any token, session or password **run a command on the host**:
 the emergency hook is one root-owned file at a fixed path (`/etc/n5-fangov/emergency.sh`,
 [Ceilings](06-configuration.md#ceilings-and-the-emergency-action)) and no API field
 names a command or a path. The files the API can write are
@@ -272,7 +274,8 @@ is executed. The daemon refuses a hook that is a symlink, not root's, or writabl
 group or others. A request outside the scope answers 403
 `{"error":"token scope read does not allow PUT /api/override/cpu","scope":"read","required":"control"}`.
 A token caller gets `webhook_url` in `GET /api/alerts` with query and userinfo
-redacted, so a `read` token never reveals a Gotify key ([Webhook](07-alerts.md#webhook)).
+redacted, so a `read` token never reveals a Gotify key ([Webhook](07-alerts.md#webhook)). An
+`admin` token reads the config text, and with it the full URL.
 
 - **Create** — Settings → *API tokens* → *Create token…* (name, scope, expiry `30 d ·
   90 d · 1 y · never`), or `n5-fangov token create NAME [--scope read|control|admin]

@@ -705,7 +705,7 @@ noted):
 | `device` | controller | fan controller unreachable for 6 cycles → daemon exits, systemd restarts |
 | `profile` | serve (start) | no fan controller detected → no regulation, fans stay with EC/BIOS |
 | `start` | serve (start) | controller could not start |
-| `web` | serve | TLS set-up or listener failed → dashboard disabled, regulation continues |
+| `web` | serve | TLS set-up failed → dashboard disabled; listener missing for 2 min → retried in the background (1 s doubling to 15 s, `retryListen`); regulation continues either way |
 | `tls` | serve (start) | `tls = "file"` pair unreadable → automatic certificate served |
 | `kernel` | `check --after-update` | DKMS module missing for a bootable kernel (own 30-min stamp) |
 | `restart`, `failed` | onfailure unit | unit failed and came back / stayed down (own 30-min stamps) |
@@ -963,9 +963,11 @@ lines, `check` and the CLI name the URL **redacted** (`RedactURL`: scheme, host 
 first path segment — `https://ntfy.example/n5`, `https://ha.example/api/…` —, never the
 userinfo, the query or a deeper path; a string that does not parse is cut by the same
 rules) because Gotify puts its key into the query and Home Assistant an id into the path;
-the full URL appears only in the config file and in `GET`/`PUT /api/alerts` `webhook_url`
-for the operator's cookie, Basic and socket callers — a **token caller** of any scope gets
-it redacted there as well. The parser's warning about an invalid `webhook_url` names the
+the full URL appears only in the config text (the file, `GET /api/config`, the settings
+export and the config versions, all scope `admin`) and in `GET`/`PUT /api/alerts`
+`webhook_url` for the operator's cookie, Basic and socket callers — a **token caller** of
+any scope gets it redacted there. The config text is not redacted for an `admin` token: a
+script that writes back what it read would replace the URL by the redacted one. The parser's warning about an invalid `webhook_url` names the
 value's origin only (`https://h.example/… must not carry user:password (userinfo), ignored`;
 `value is not a URL, ignored` when there is no scheme and host), never the value.
 `Available()` is unchanged; the panel's "tool available" for webhook is always true.
@@ -1066,7 +1068,7 @@ Scopes, cumulative:
 |---|---|
 | `read` (default) | `GET` on `version`, `about`, `session`, `openapi.json`, `state`, `history`, `history.csv`, `system`, `sensors`, `profiles`, `presets`, `presets/{name}`, `alerts`, `dashboard`, `schedules`, `tls` (info only, not the certificate downloads), `driver`, `health`; `POST /api/preview` (computes, writes nothing) |
 | `control` | read + `PUT`/`DELETE /api/override/{name}`, `POST /api/presets/{name}/apply`, `PUT /api/dashboard`, `PUT /api/assist/{name}`, `POST /api/alerts/ack` |
-| `admin` | everything the dashboard can do **except** token and account management: `/api/tokens*`, `/api/account/*`, `/api/login`, `/api/logout` answer 403 to any token (a leaked admin token cannot mint tokens or change the password) |
+| `admin` | everything the dashboard can do **except** token and account management: `/api/tokens*`, `/api/account/*`, `/api/login`, `/api/logout` answer 403 to any token (a leaked admin token cannot mint tokens or change the password); the whole-file writes (`PUT /api/config`, import, restore) refuse a token that changes `[web]` `auth`, `user` or `password_hash` (403, `checkWrite`) |
 
 Out of scope → 403 `{"error":"token scope read does not allow PUT /api/override/cpu","scope":"read","required":"control"}`.
 The scope of every endpoint is a column of the route table (`openapi.go`) — one source

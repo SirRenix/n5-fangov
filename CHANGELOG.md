@@ -14,9 +14,10 @@ drove the 0.3.1 work is `docs/AUDIT.md` (code) and `docs/DESIGN-AUDIT.md`
 
 ## [0.7.0-rc3] — 2026-12-24
 
-rc2 plus the findings of a month on the reference host: two pages that dropped comments
-from `config.toml`, a preview that started one hysteresis step off, and the current Go
-security release. The regulation is unchanged. Release candidate: 0.7.0 follows with this
+rc2 plus the findings of a month on the reference host and of a review of the whole code:
+two pages that dropped comments from `config.toml`, a preview that started one hysteresis
+step off, a dashboard that stayed off when the daemon started before the network, and the
+current Go security release. The regulation is unchanged. Release candidate: 0.7.0 follows with this
 code after a short check on the reference host.
 
 ### Fixed
@@ -34,6 +35,17 @@ code after a short check on the reference host.
   recorded temperature instead of the value the daemon was holding, and could stay one
   hysteresis step off over the whole span. It now reads the held value back from the
   recorded duty.
+- **No dashboard when the daemon starts before the network.** The web listener was opened
+  once. With a fixed address in `[web] listen` a boot could reach the daemon before the
+  address was up; the page (and every client of the API) then stayed off until a restart of
+  the service. The listener is now retried in the background, at least every 15 s; the
+  regulation does not wait for it. The alert `web` goes out after 2 minutes without it.
+- **Unsaved edits were lost or saved over an old file when a request failed.** One failed
+  refresh of the Schedules page (every 60 s) discarded unsaved entries; *Apply to daemon*
+  and *Save* continued with an older text when the current config could not be read. The
+  edits now stay and the page says why nothing was written.
+- **A write could leave a config that does not parse.** With an inline `web = { … }` table
+  the daemon's own keys were added behind it. Such a write is now refused.
 - **Preview: the note said "never too little" (BACKLOG #66).** Every point is a mean, so
   a short peak, and an assist boost of a minute or two that it started, can be missing.
   Note and documentation say so.
@@ -43,6 +55,14 @@ code after a short check on the reference host.
 - Toolchain pinned to **Go 1.26.12** (`go.mod`): fixes GO-2026-7037, -7039, -7049, -7051
   and -7052 in the standard library, which `govulncheck` reports as reachable in the rc2
   binary (two of them through the certificate upload, which needs an admin sign-in).
+- **An `admin` API token could change the dashboard password.** `/api/account` refuses
+  tokens, but `PUT /api/config`, the import and the restore of a version did not look at
+  `[web]` `auth`, `user` and `password_hash`. A token that changes one of them now gets 403;
+  everything else in the file stays open to it.
+- A rejected request could write lines of its own into the log (percent-encoded line break in
+  the path). The path is now quoted.
+- The error text of a failed webhook could contain the receiver's key when the URL in the
+  config was not in normal form (`HTTP://…`, a blank in the path).
 
 ## [0.7.0-rc2] — 2026-11-22
 
