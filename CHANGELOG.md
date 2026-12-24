@@ -19,24 +19,29 @@ against the recorded history, **event markers** in the charts, **full cooling** 
 minutes at one click, and **config versions** with diff and undo. The regulation without
 an `[[assist]]` table is unchanged; existing configs run as they are.
 
+Update from 0.6.0 also for security: an `admin` API token could change the dashboard
+sign-in through the config API, and Go 1.26.12 fixes five vulnerabilities of the standard
+library that the daemon's code can reach.
+
 The daemon code equals 0.7.0-rc3, which runs on the reference host since 2026-12-24 and
 came up by itself after a cold boot into kernel 7.0.14-36 on 2026-12-25 (driver
-0.2.1+sr3). The hardware status of the N5 Pro stays `experimental`. The details are in the
-sections of the three release candidates below.
+0.2.1+sr3). The hardware status of the N5 Pro stays `experimental`. The details are in
+CHANGELOG.md under 0.7.0-rc1 to 0.7.0-rc3.
 
 ### Fixed
 
 - **Dashboard header in two lines.** With the *Full cooling* button the right side of the
-  header wrapped on a phone and, with a certificate warning, in a window of 1280 px; while
-  full cooling ran, the title was covered on a phone. The profile title now gives way
-  first, and a phone shows the driver chip only while it is yellow.
+  header wrapped on a phone, in narrow windows and, with a certificate warning, at 1280 px.
+  The profile title now gives way first, and a phone shows the driver chip only while it is
+  yellow. Two lines remain where the parts do not fit: on a phone during full cooling or
+  with a warning, and in some windows of 1000 px or less.
 - Health page: the gap below the *Checks* card was missing.
 
 ### Changed
 
 - **Release workflow:** a tag must name the version in `internal/version/version.go` and
   have its own section here, otherwise nothing is published. A tag set on an older commit
-  would have published old code under the new number, and `v0.7.0` without a section would
+  published old code under the new number, and `v0.7.0` without a section would
   have taken the notes of a release candidate.
 - Screenshots regenerated, new: Health, assist, preview, full cooling, config versions.
   `shots.mjs` sets the clock, so two runs show the same values.
