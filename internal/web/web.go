@@ -102,8 +102,16 @@ func isStoreError(err error) bool {
 	return errors.Is(err, ErrStore) || errors.Is(err, fs.ErrPermission) || errors.As(err, &pe) || errors.As(err, &le) || errors.As(err, &errno)
 }
 
-// storeStatus is 500 for an I/O failure, 400 for a refusal.
+// ErrTokenAccount refuses a config write by an API token that would change
+// the sign-in: tokens have no account management, whatever the endpoint.
+var ErrTokenAccount = errors.New("an API token cannot change [web] auth, user or password_hash; sign in or use the CLI")
+
+// storeStatus is 500 for an I/O failure, 403 for ErrTokenAccount, 400 for
+// any other refusal.
 func storeStatus(err error) int {
+	if errors.Is(err, ErrTokenAccount) {
+		return http.StatusForbidden
+	}
 	if isStoreError(err) {
 		return http.StatusInternalServerError
 	}
@@ -721,7 +729,7 @@ func (s *Server) resolveCaller(w http.ResponseWriter, r *http.Request) (Caller, 
 	user, pass, _ := r.BasicAuth()
 	if !ok {
 		n, delay := s.limiter.fail(ip)
-		s.logf("web: auth failure from %s (user %.64q, %s %s, %d recent failures, delay %s)", ip, user, r.Method, r.URL.Path, n, delay)
+		s.logf("web: auth failure from %s (user %.64q, %s %.128q, %d recent failures, delay %s)", ip, user, r.Method, r.URL.Path, n, delay)
 		writeError(w, http.StatusUnauthorized, "authentication required")
 		return Caller{}, false
 	}
@@ -760,7 +768,7 @@ func (s *Server) resolveBearer(w http.ResponseWriter, r *http.Request, secret st
 			reason = "expired"
 		}
 		n, delay := s.limiter.failBearer(ip)
-		s.logf("web: bearer token rejected from %s: %s (%s %s, %d recent failures, delay %s)", ip, reason, r.Method, r.URL.Path, n, delay)
+		s.logf("web: bearer token rejected from %s: %s (%s %.128q, %d recent failures, delay %s)", ip, reason, r.Method, r.URL.Path, n, delay)
 		writeError(w, http.StatusUnauthorized, "authentication failed: token "+reason)
 		return Caller{}, false
 	}
@@ -1148,7 +1156,7 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "config not written: "+err.Error())
 			return
 		}
-		writeError(w, http.StatusBadRequest, "config rejected: "+err.Error())
+		writeError(w, storeStatus(err), "config rejected: "+err.Error())
 		return
 	}
 	err = s.deps.Service.Reload(body)

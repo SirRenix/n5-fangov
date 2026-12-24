@@ -413,16 +413,31 @@ func serveRun(st *serveState) int {
 
 	// TCP (web UI), optional.
 	if addr != "" {
-		ln, err := net.Listen("tcp", addr)
+		serveWeb := func(ln net.Listener) {
+			if useTLS {
+				log.Printf("web: listening on https://%s", ln.Addr())
+				errc <- wrapErr("web", ws.ServeTLS(ctx, ln, tlsMgr))
+			} else {
+				log.Printf("web: listening on http://%s", ln.Addr())
+				errc <- wrapErr("web", ws.ServeTCP(ctx, ln))
+			}
+		}
+		// The first attempt is synchronous. A failed one is repeated in the
+		// background: at boot the daemon may run before the address of
+		// [web] listen is up, and the regulation must not wait for it.
+		ln, err := listenTCP(addr)
 		if err != nil {
-			log.Printf("web: listen %s: %v (web UI disabled, socket still works)", addr, err)
-			startAlert(rdir, alerter, "web", "web UI listener failed on "+addr+": "+err.Error())
-		} else if useTLS {
-			log.Printf("web: listening on https://%s", ln.Addr())
-			go func() { errc <- wrapErr("web", ws.ServeTLS(ctx, ln, tlsMgr)) }()
+			log.Printf("web: listen %s: %v (retrying; regulation and the CLI socket are not affected)", addr, err)
+			go func() {
+				ln := retryListen(ctx, addr, webRetry, func(err error) {
+					startAlert(rdir, alerter, "web", "web UI listener failed on "+addr+": "+err.Error()+" (still retrying)")
+				})
+				if ln != nil {
+					serveWeb(ln)
+				}
+			}()
 		} else {
-			log.Printf("web: listening on http://%s", ln.Addr())
-			go func() { errc <- wrapErr("web", ws.ServeTCP(ctx, ln)) }()
+			go serveWeb(ln)
 		}
 	}
 
@@ -503,6 +518,42 @@ func serveRun(st *serveState) int {
 	stopController(ctrl)
 	log.Printf("stopped (exit %d)", exit)
 	return exit
+}
+
+// listenTCP opens the web listener (replaced in tests).
+var listenTCP = func(addr string) (net.Listener, error) { return net.Listen("tcp", addr) }
+
+// listenRetry is the schedule of retryListen: the first pause, doubled up
+// to max, and how long the listener may be missing before it is alerted.
+type listenRetry struct{ first, max, alertAfter time.Duration }
+
+// webRetry: an address that comes up during the boot is taken within
+// seconds. The alert waits, because without a network it could not be
+// delivered and its cooldown would swallow the next one.
+var webRetry = listenRetry{first: time.Second, max: 15 * time.Second, alertAfter: 2 * time.Minute}
+
+// retryListen repeats listenTCP until it succeeds or ctx ends (then nil).
+// alert is called once, with the last error, when the listener has been
+// missing for r.alertAfter.
+func retryListen(ctx context.Context, addr string, r listenRetry, alert func(error)) net.Listener {
+	start, pause, alerted := time.Now(), r.first, false
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(pause):
+		}
+		ln, err := listenTCP(addr)
+		if err == nil {
+			return ln
+		}
+		if !alerted && time.Since(start) >= r.alertAfter {
+			alerted = true
+			log.Printf("web: listen %s: %v (no web UI for %s, still retrying)", addr, err, time.Since(start).Round(time.Second))
+			alert(err)
+		}
+		pause = min(2*pause, r.max)
+	}
 }
 
 // watchdogPing is how often serve sends WATCHDOG=1 on its own while the

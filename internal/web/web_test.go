@@ -17,6 +17,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -1630,58 +1632,38 @@ func TestNavHasPages(t *testing.T) {
 	}
 }
 
-// jsRegex extracts the regexp literal bound to `name` in app.js (`NAME = /…/`)
-// and compiles it with Go's RE2 engine; the header regexps use only syntax
-// both engines share (\[ \s \w character classes, an optional group).
-func jsRegex(t *testing.T, src, name string) *regexp.Regexp {
+// nodeJS runs expr under node with the client's own tomlHdr and spliceTables
+// from app.js and args as the array A; it returns the string expr yields.
+// Without node the test is skipped, in CI it fails.
+func nodeJS(t *testing.T, src, expr string, args ...string) string {
 	t.Helper()
-	i := strings.Index(src, name+" = /")
-	if i < 0 {
-		t.Fatalf("app.js: regexp %s not found", name)
-	}
-	rest := src[i+len(name)+4:]
-	end := -1
-	for j := 0; j < len(rest); j++ {
-		if rest[j] == '\\' {
-			j++
-			continue
-		}
-		if rest[j] == '/' {
-			end = j
-			break
-		}
-	}
-	if end < 0 {
-		t.Fatalf("app.js: regexp %s is not terminated", name)
-	}
-	re, err := regexp.Compile(rest[:end])
+	node, err := exec.LookPath("node")
 	if err != nil {
-		t.Fatalf("app.js: regexp %s = /%s/ does not compile as RE2: %v", name, rest[:end], err)
+		if os.Getenv("CI") != "" {
+			t.Fatal("node not found: the splice tests run app.js itself")
+		}
+		t.Skip("node not found")
 	}
-	return re
+	i, j := strings.Index(src, "const tomlHdr ="), strings.Index(src, "// a channel as the editors hold it")
+	if i < 0 || j < i {
+		t.Fatal("spliceTables not found in app.js")
+	}
+	in, _ := json.Marshal(args)
+	cmd := exec.Command(node, "-e", src[i:j]+"const A = JSON.parse(require('fs').readFileSync(0, 'utf8')); process.stdout.write("+expr+");")
+	cmd.Stdin = bytes.NewReader(in)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, stderr.String())
+	}
+	return string(out)
 }
 
-// stripTables is the Go port of stripChannels / stripSchedules in app.js:
-// a line matching `hdr` starts a skipped block, any TOML table header
-// (`any`) ends it, everything outside the blocks is kept. The port runs the
-// client's own regexps, so the test exercises what carries the logic.
-func stripTables(raw string, hdr, tbl *regexp.Regexp) string {
-	var out []string
-	skip := false
-	for _, ln := range strings.Split(raw, "\n") {
-		tr := strings.TrimSpace(ln)
-		if hdr.MatchString(tr) {
-			skip = true
-			continue
-		}
-		if tbl.MatchString(tr) {
-			skip = false
-		}
-		if !skip {
-			out = append(out, ln)
-		}
-	}
-	return strings.Join(out, "\n")
+// spliceJS is spliceTables: raw with every [[name]] table replaced by body.
+func spliceJS(t *testing.T, src, raw, name, body string) string {
+	t.Helper()
+	return nodeJS(t, src, "spliceTables(A[0], A[1], A[2])", raw, name, body)
 }
 
 // the sample config the splice tests run on: a [[schedule]] table between two
@@ -1691,11 +1673,13 @@ const spliceSample = "[daemon]\ninterval = \"10s\" # [[channel]] tables follow\n
 
 // TestCurveEditorKeepsOtherTables: the curve editor rewrites the config
 // file as "everything but the [[channel]] tables" + its own channel tables
-// (stripChannels in app.js). The skip of a channel table must end at the
-// next table header of any kind — [section] and [[other]] alike — or the
+// (spliceTables in app.js, the rule of config.ReplaceChannels). A channel
+// table must end at its last key line before the next table header of any
+// kind — [section] and [[other]] alike — or the comments and the
 // [[schedule]] tables that follow a channel table are silently dropped by
-// the next Apply (the daemon then runs without schedules). The header
-// regexps are taken from app.js and run here (jsRegex / stripTables); the
+// the next Apply (the daemon then runs without schedules). The
+// client's own functions run under node (nodeJS): tomlHdr on single lines,
+// spliceTables must return what config.ReplaceChannels returns (BACKLOG #64); the
 // mock flag that drives a 202 through the same path is pinned, the browser
 // behaviour is checked in docs/screenshots/shots.mjs step 09.
 func TestCurveEditorKeepsOtherTables(t *testing.T) {
@@ -1704,59 +1688,57 @@ func TestCurveEditorKeepsOtherTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(js)
-	i := strings.Index(src, "const stripChannels =")
-	if i < 0 {
-		t.Fatal("stripChannels not found in app.js")
+	lines := []string{"[web]", "[web] # c", "[[schedule]]", "[[ schedule ]] # x", `["web"]`, `[web."tls"]`, `[x."disk:sda"]`, `["a,b"]`, "[[channel]]", "  [daemon]\r",
+		"[45, 85],", "curve = [[45, 85], [80, 255]]", "[45, 85]", "[[45, 85]]", "[80, 255]]", "x = [1]", "# [[channel]]", "[]", ""}
+	names := []string{"web", "web", "schedule", "schedule", `"web"`, `web."tls"`, `x."disk:sda"`, `"a,b"`, "channel", "daemon", "", "", "", "", "", "", "", "", ""}
+	if got := nodeJS(t, src, `A.map(tomlHdr).join("|")`, lines...); got != strings.Join(names, "|") {
+		t.Errorf("tomlHdr:\n got %s\nwant %s", got, strings.Join(names, "|"))
 	}
-	fn := src[i:]
-	if j := strings.Index(fn, "const chCopy"); j > 0 {
-		fn = fn[:j]
-	}
-	if !strings.Contains(fn, "TOML_HDR.test(") || !strings.Contains(fn, "CH_HDR.test(") {
-		t.Errorf("app.js: stripChannels must use TOML_HDR / CH_HDR: %.200s", fn)
-	}
-	tomlHdr, chHdr := jsRegex(t, src, "TOML_HDR"), jsRegex(t, src, "CH_HDR")
-	for _, ln := range []string{"[web]", "[web] # c", "[[schedule]]", "[[ schedule ]] # x", `["web"]`, `[web."tls"]`, "[[channel]]", "[daemon]"} {
-		if !tomlHdr.MatchString(ln) {
-			t.Errorf("TOML_HDR does not match the header %q", ln)
-		}
-	}
-	for _, ln := range []string{"[45, 85],", "curve = [[45, 85], [80, 255]]", "[45, 85]", "[[45, 85]]", "x = [1]", "# [[channel]]", ""} {
-		if tomlHdr.MatchString(ln) {
-			t.Errorf("TOML_HDR matches the non-header %q", ln)
-		}
-	}
-	for _, ln := range []string{"[[channel]]", "[[ channel ]]", "[[channel]] # x"} {
-		if !chHdr.MatchString(ln) {
-			t.Errorf("CH_HDR does not match %q", ln)
-		}
-	}
-	for _, ln := range []string{"[[channels]]", "[channel]", "[[schedule]]", "name = \"channel\""} {
-		if chHdr.MatchString(ln) {
-			t.Errorf("CH_HDR matches %q", ln)
-		}
-	}
-	got := stripTables(spliceSample, chHdr, tomlHdr)
-	for _, keep := range []string{"[daemon]", "interval = \"10s\" # [[channel]] tables follow", "[[ schedule ]] # night", "preset = \"quiet\"", "[web.\"tls\"]", "mode = \"auto\"", "[[schedules]]", "x = 1"} {
-		if !strings.Contains(got, keep) {
-			t.Errorf("stripChannels dropped %q:\n%s", keep, got)
-		}
-	}
-	for _, gone := range []string{"[[channel]]\n", "[[channel]]\r", "name = \"cpu\"", "[45, 85]", "[80, 255]", "name = \"hdd\"", "stop = 87"} {
-		if strings.Contains(got, gone) {
-			t.Errorf("stripChannels kept %q:\n%s", gone, got)
-		}
+	if !strings.Contains(src, "spliceTables(cfgRaw, 'channel', edState.map(tomlChannel)") {
+		t.Error("app.js: Apply must go through spliceTables(cfgRaw, 'channel', …)")
 	}
 	mock, _ := staticFS.ReadFile("static/mock.js")
 	if !strings.Contains(string(mock), "Q.get('restart') === '1'") || !strings.Contains(string(mock), "parseSchedules(") {
 		t.Errorf("mock.js: PUT /api/config must honour &restart=1 (202) and parse the [[schedule]] tables back, so a dropped table is visible in the mock")
 	}
+	chans := []config.Channel{
+		{Name: "cpu", PWM: 1, Sensor: "k10temp", Curve: [][2]int{{30, 60}, {80, 255}}, Critical: 85, Stop: "auto"},
+		{Name: "hdd", PWM: 3, Sensor: "drivetemp:max", Curve: [][2]int{{30, 90}, {50, 255}}, Critical: 60, Stop: "140", Hysteresis: 2, MinOn: time.Minute},
+	}
+	body := string(config.MarshalChannels(chans))
+	head := "# written by setup\n[daemon]\ninterval = \"10s\"\n\n# Fans\n"
+	tail := "\n# HDD follows the GPU, measured 16.11.\n[[assist]]\nchannel = \"hdd\"\n\n[[assist.source]]\nsensor = \"x\"\nboost = 45\n"
+	for name, raw := range map[string]string{
+		"sample":                spliceSample,
+		"comment kept":          head + body + tail,
+		"written before":        head + body + "\n\n\n" + tail,
+		"sub-table":             head + "[[channel]]\nname = \"a\"\n[channel.extra]\nx = 1\n# after\n\n[alert]\ntransport = \"log\"\n",
+		"quoted table":          head + "[[channel]]\nname = \"a\"\n\n[x.\"disk:sda\"]\ny = 1\n\n[[channels]]\nz = 1\n\n[alert]\ntransport = \"log\"\n",
+		"sub-table alone":       "[channel.extra]\nx = 1\n\n[alert]\ntransport = \"log\"\n[channel.more]\ny = 1\n",
+		"at the end":            "[daemon]\ninterval = \"10s\"\n\n[[channel]]\nname = \"a\"",
+		"no channel":            "[daemon]\ninterval = \"10s\"\n",
+		"no channel, blank end": "[daemon]\ninterval = \"10s\"\n\n",
+		"empty":                 "",
+		"multi-line curve":      head + "[[channel]] # cpu\nname = \"cpu\"\ncurve = [\n  [45, 85], # low\n  # between\n  [80, 255]\n]\ncritical = 88\n# behind\n\n[alert]\ntransport = \"log\"\n",
+		"CRLF":                  strings.ReplaceAll(head+body+tail, "\n", "\r\n"),
+	} {
+		got, want := spliceJS(t, src, raw, "channel", body), string(config.ReplaceChannels([]byte(raw), chans))
+		if got != want {
+			t.Errorf("%s: app.js and config.ReplaceChannels differ\n--- app.js\n%s\n--- Go\n%s", name, got, want)
+		}
+		if again := spliceJS(t, src, got, "channel", body); again != got {
+			t.Errorf("%s: a second Apply changes the file\n--- first\n%s\n--- second\n%s", name, got, again)
+		}
+	}
+	if got := spliceJS(t, src, head+body+tail, "channel", body); got != head+body+tail {
+		t.Errorf("an Apply without a change rewrote the file:\n%s", got)
+	}
 }
 
 // TestScheduleEditorKeepsOtherTables: the Schedules page (0.4.0) saves the
 // config as "everything but the [[schedule]] tables" + its own schedule
-// tables (stripSchedules in app.js), the mirror of the curve editor's
-// splice. The skip must end at the next header of any kind (TOML_HDR), so
+// tables (spliceTables in app.js, as the curve editor does). A schedule
+// table must end before the next header of any kind (TOML_HDR), so
 // the [[channel]] tables that follow a schedule table survive a Save; the
 // tables it writes use the daemon's key names (preset, from, to, days) and
 // the PUT goes through ?strict=1 like Apply. The mock's PUT parses the
@@ -1768,43 +1750,7 @@ func TestScheduleEditorKeepsOtherTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(js)
-	i := strings.Index(src, "const stripSchedules =")
-	if i < 0 {
-		t.Fatal("stripSchedules not found in app.js")
-	}
-	fn := src[i:]
-	if j := strings.Index(fn, "const tomlSchedule"); j > 0 {
-		fn = fn[:j]
-	}
-	if !strings.Contains(fn, "TOML_HDR.test(") || !strings.Contains(fn, "SC_HDR.test(") {
-		t.Errorf("app.js: stripSchedules must use TOML_HDR / SC_HDR: %.200s", fn)
-	}
-	if strings.Contains(fn, "CH_HDR.test(") {
-		t.Errorf("app.js: stripSchedules must not drop [[channel]] tables")
-	}
-	tomlHdr, scHdr := jsRegex(t, src, "TOML_HDR"), jsRegex(t, src, "SC_HDR")
-	for _, ln := range []string{"[[schedule]]", "[[ schedule ]]", "[[schedule]] # night"} {
-		if !scHdr.MatchString(ln) {
-			t.Errorf("SC_HDR does not match %q", ln)
-		}
-	}
-	for _, ln := range []string{"[[schedules]]", "[schedule]", "[[channel]]", "preset = \"schedule\"", "# [[schedule]]"} {
-		if scHdr.MatchString(ln) {
-			t.Errorf("SC_HDR matches %q", ln)
-		}
-	}
-	got := stripTables(spliceSample, scHdr, tomlHdr)
-	for _, keep := range []string{"[daemon]", "[[channel]]\nname = \"cpu\"", "[45, 85],", "[80, 255],", "[[channel]]\r\nname = \"hdd\"", "stop = 87", "[web.\"tls\"]", "[[schedules]]\nx = 1"} {
-		if !strings.Contains(got, keep) {
-			t.Errorf("stripSchedules dropped %q:\n%s", keep, got)
-		}
-	}
-	for _, gone := range []string{"[[ schedule ]]", "preset = \"quiet\""} {
-		if strings.Contains(got, gone) {
-			t.Errorf("stripSchedules kept %q:\n%s", gone, got)
-		}
-	}
-	for _, want := range []string{"stripSchedules(cfgRaw) + scState.map(tomlSchedule)", `preset = "${e.preset}"`, `from = "${e.from}"\nto = "${e.to}"`, "days = [", `'aria-pressed'`, "'#sc-save'", "'#sc-err'"} {
+	for _, want := range []string{"spliceTables(cfgRaw, 'schedule', scState.map(tomlSchedule)", `preset = "${e.preset}"`, `from = "${e.from}"\nto = "${e.to}"`, "days = [", `'aria-pressed'`, "'#sc-save'", "'#sc-err'"} {
 		if !strings.Contains(src, want) {
 			t.Errorf("app.js lacks %q", want)
 		}
@@ -1825,6 +1771,16 @@ func TestScheduleEditorKeepsOtherTables(t *testing.T) {
 	}
 	if strings.Contains(string(html), `id="sc-doc"`) {
 		t.Errorf("index.html still carries the read-only schedules hint (#sc-doc)")
+	}
+	night := "[[schedule]]\npreset = \"cool\"\n"
+	raw := "[daemon]\ninterval = \"10s\"\n\n# nights\n[[schedule]]\npreset = \"quiet\"\n\n# fallback\n[[schedule]]\npreset = \"balanced\"\n\n# fans\n[[channel]]\nname = \"cpu\"\n"
+	for _, c := range [][3]string{
+		{"replace", night, "[daemon]\ninterval = \"10s\"\n\n# nights\n" + night + "\n# fallback\n\n# fans\n[[channel]]\nname = \"cpu\"\n"},
+		{"all removed", "", "[daemon]\ninterval = \"10s\"\n\n# nights\n\n# fallback\n\n# fans\n[[channel]]\nname = \"cpu\"\n"},
+	} {
+		if got := spliceJS(t, src, raw, "schedule", c[1]); got != c[2] {
+			t.Errorf("%s:\n--- got\n%s\n--- want\n%s", c[0], got, c[2])
+		}
 	}
 }
 

@@ -399,3 +399,99 @@ func TestTLSWriteModePinsBeforeUnlock(t *testing.T) {
 		t.Error("the interleaved write did not run")
 	}
 }
+
+// TestTokenCannotChangeSignIn: an API token (admin scope included) must
+// not change [web] auth, user or password_hash through a whole-file write
+// (PUT /api/config, import, restore); everything else it may write. The
+// refusal leaves the file, the presets and the versions alone.
+func TestTokenCannotChangeSignIn(t *testing.T) {
+	cfgPath, s := versionsSetup(t)
+	orig, _ := os.ReadFile(cfgPath)
+	hash := web.PasswordHash("admin", "secret123")
+	base := string(orig) + "\n[web]\nlisten = \"127.0.0.1:8010\"\nauth = \"basic\"\nuser = \"admin\"\npassword_hash = \"" + hash + "\"\n"
+	as := func(by string, fn func() error) error {
+		defer withActor(by)()
+		return fn()
+	}
+	store := fileConfigStore{path: cfgPath}
+	if err := as("user:admin", func() error { return store.Save([]byte(base)) }); err != nil {
+		t.Fatal(err)
+	}
+	presetDir := filepath.Join(t.TempDir(), "presets")
+	b := fileBundle{cfgPath: cfgPath, presetDir: presetDir}
+	fv := fileVersions{store: s, cfgPath: cfgPath}
+	refused := func(what string, fn func() error) {
+		t.Helper()
+		n := len(reasons(t, s))
+		if err := as("token:ha", fn); !errors.Is(err, web.ErrTokenAccount) {
+			t.Errorf("%s: %v, want ErrTokenAccount", what, err)
+		}
+		if now, _ := os.ReadFile(cfgPath); string(now) != base {
+			t.Errorf("%s wrote the file", what)
+		}
+		if len(reasons(t, s)) != n {
+			t.Errorf("%s stored a version", what)
+		}
+	}
+	for what, text := range map[string]string{
+		"auth":          strings.Replace(base, "auth = \"basic\"", "auth = \"none\"", 1),
+		"user":          strings.Replace(base, "user = \"admin\"", "user = \"eve\"", 1),
+		"password_hash": strings.Replace(base, hash, web.PasswordHash("admin", "other1234"), 1),
+		"no [web]":      string(orig),
+	} {
+		refused(what, func() error { return store.Save([]byte(text)) })
+		doc, _ := json.Marshal(settingsBundle{Format: bundleFormat, Config: text, Presets: map[string]string{"mine": string(orig)}})
+		refused("import "+what, func() error { _, _, err := b.Import(doc); return err })
+	}
+	if l, _ := os.ReadDir(presetDir); len(l) != 0 {
+		t.Errorf("a refused import left %d file(s) in the preset dir", len(l))
+	}
+	// version 1 is the text without [web]: a restore would drop the password
+	refused("restore", func() error { _, err := fv.Restore(1, ""); return err })
+
+	// the rest of the file stays open to an admin token, a session may do both
+	if err := as("token:ha", func() error { return store.Save([]byte(base + "# by the token\n")) }); err != nil {
+		t.Errorf("token, other change: %v", err)
+	}
+	if err := as("user:admin", func() error { _, err := fv.Restore(1, ""); return err }); err != nil {
+		t.Errorf("session restore: %v", err)
+	}
+	// over a file whose sign-in cannot be read a token writes nothing
+	if err := os.WriteFile(cfgPath, []byte("[web\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := as("token:ha", func() error { return store.Save([]byte(base)) }); !errors.Is(err, web.ErrTokenAccount) {
+		t.Errorf("token over a broken file: %v", err)
+	}
+	if err := as("user:admin", func() error { return store.Save([]byte(base)) }); err != nil {
+		t.Errorf("session over a broken file: %v", err)
+	}
+}
+
+// TestInlineWebNeverBreaksTheFile: the pinned tls keys cannot be set in an
+// inline web = { … } table; the write is refused instead of leaving a file
+// that does not parse.
+func TestInlineWebNeverBreaksTheFile(t *testing.T) {
+	cfgPath, _ := versionsSetup(t)
+	orig, _ := os.ReadFile(cfgPath)
+	inline := "web = { listen = \"127.0.0.1:8010\", auth = \"none\", tls = \"off\" }\n" + string(orig)
+	m := &tlsManager{cfgPath: cfgPath, mode: "auto", ownsConfig: true}
+	if _, _, err := config.Parse(m.pinConfig([]byte(inline))); err == nil {
+		t.Skip("the pin handles inline tables")
+	}
+	if err := (fileConfigStore{path: cfgPath, pin: m.pinConfig}).Save([]byte(inline)); err == nil || !strings.Contains(err.Error(), "inline [web]") {
+		t.Errorf("save: %v", err)
+	}
+	if now, _ := os.ReadFile(cfgPath); string(now) != string(orig) {
+		t.Error("a refused save wrote the file")
+	}
+	if err := os.WriteFile(cfgPath, []byte(inline), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.writeMode("auto", "", ""); err == nil {
+		t.Error("writeMode over an inline table succeeded")
+	}
+	if now, _ := os.ReadFile(cfgPath); string(now) != inline {
+		t.Error("writeMode broke the file")
+	}
+}

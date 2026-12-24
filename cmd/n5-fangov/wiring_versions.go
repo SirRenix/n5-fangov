@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -71,18 +72,50 @@ func withActor(by string) func() (int, string) {
 // saveConfigWhy writes raw atomically like saveConfig and, in the daemon,
 // stores the text it replaces as a version first, named after the caller
 // of the request (withActor). A write that leaves the text as it is stores
-// nothing. A version that cannot be stored never blocks the write.
+// nothing. A version that cannot be stored never blocks the write. Every
+// request writes through here (editor, import, restore, account, tls, …),
+// so checkWrite is applied to all of them.
 func saveConfigWhy(path string, raw []byte, reason string) error {
 	st := cfgActor.Load()
 	by := ""
 	if st != nil {
 		by = st.by
 	}
+	if err := checkWrite(path, raw, by); err != nil {
+		return err
+	}
 	id, err := saveVersioned(path, raw, by, reason, false)
 	if st != nil && err == nil {
 		st.version, st.sha = id, cfgver.Sum(raw)
 	}
 	return err
+}
+
+// checkWrite refuses two writes: a text that no longer parses over one that
+// does (an in-place edit of [web] can do that to an inline table), and a
+// change of the sign-in ([web] auth, user, password_hash) by an API token.
+// /api/account answers 403 to every token; the whole-file writes (PUT
+// /api/config, import, restore) must not be the way around it. A token
+// also cannot write over a file whose sign-in cannot be read.
+func checkWrite(path string, raw []byte, by string) error {
+	next, _, err := config.Parse(raw)
+	old, oldErr := config.Default(), error(nil)
+	if cur, rerr := os.ReadFile(path); rerr == nil {
+		old, _, oldErr = config.Parse(cur)
+	} else if !errors.Is(rerr, os.ErrNotExist) {
+		oldErr = rerr
+	}
+	if err != nil && oldErr == nil {
+		return fmt.Errorf("config would not parse after the edit (an inline [web] table?); edit the file by hand: %w", err)
+	}
+	if !strings.HasPrefix(by, "token:") {
+		return nil
+	}
+	a, b := old.Web, next.Web
+	if err != nil || oldErr != nil || a.Auth != b.Auth || a.User != b.User || a.PasswordHash != b.PasswordHash {
+		return web.ErrTokenAccount
+	}
+	return nil
 }
 
 // saveConfigQuiet is the scheduler's write: no version (it recurs daily),

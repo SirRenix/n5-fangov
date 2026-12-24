@@ -5,14 +5,17 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -89,6 +92,19 @@ file = ""
 		log.SetOutput(os.Stderr)
 		log.SetFlags(log.LstdFlags)
 	})
+
+	// The address is not up yet at the first two attempts (boot order): the
+	// daemon regulates and the listener follows.
+	var tries atomic.Int32
+	swapListen(t, func(addr string) (net.Listener, error) {
+		if tries.Add(1) <= 2 {
+			return nil, errors.New("bind: cannot assign requested address")
+		}
+		return net.Listen("tcp", addr)
+	})
+	oldRetry := webRetry
+	webRetry = listenRetry{first: 50 * time.Millisecond, max: 50 * time.Millisecond, alertAfter: time.Hour}
+	t.Cleanup(func() { webRetry = oldRetry })
 
 	exit := make(chan int, 1)
 	go func() {

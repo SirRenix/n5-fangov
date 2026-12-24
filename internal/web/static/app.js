@@ -693,14 +693,19 @@ const minOnSel = (c, onchange) => { const mo = h('select', { title: TIP.minOn, o
 const tomlChannel = c => { const ps = parts(c.sensor);
 	return `[[channel]]\nname = "${c.name}"\npwm = ${c.pwm}\nsensor = ${ps.length > 1 ? `[${ps.map(x => `"${x}"`).join(', ')}]` : `"${ps[0] || ''}"`}\ncurve = [${c.curve.map(p => `[${p[0]}, ${p[1]}]`).join(', ')}]\ncritical = ${c.critical}\nstop = ${stopN(c.stop) === 'auto' ? '"auto"' : stopN(c.stop)}\n`
 		+ (c.hysteresis > 0 ? `hysteresis = ${c.hysteresis}\n` : '') + (durS(c.min_on) ? `min_on = "${c.min_on}"\n` : '') + (c.ceiling > 0 ? `ceiling = ${c.ceiling}\n` : ''); }; // ceiling: kept as configured (no editor field), the daemon can only lower it
-// each [[channel]] table is dropped up to the next header of any kind ([x], [[schedule]], [[assist]], [[assist.source]]), so the
-// other tables survive. An array element line ("[45, 85],") has a comma and is no header.
-const TOML_HDR = /^\[\[?\s*[\w.\-"' ]+\s*\]\]?\s*(#.*)?$/, CH_HDR = /^\[\[\s*channel\s*\]\]/;
-const stripChannels = raw => { const out = []; let skip = false;
-	for (const ln of raw.split('\n')) { const t = ln.trim();
-		if (CH_HDR.test(t)) { skip = true; continue; }
-		if (TOML_HDR.test(t)) skip = false;
-		if (!skip) out.push(ln); } return out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n\n'; };
+// tomlHdr: the table name of a "[name]" / "[[name]]" line, else '' (config.tableHeader: the element line "[45, 85]," of an array is none)
+const tomlHdr = ln => { const t = ln.trim(), c = t.startsWith('[[') ? ']]' : ']', i = t[0] === '[' ? t.indexOf(c) : -1; if (i < 0) return '';
+	const n = t.slice(c.length, i).trim(), r = t.slice(i + c.length).trim(); return r && r[0] !== '#' || n.includes(',') && !/["']/.test(n) ? '' : n; };
+// spliceTables replaces every [[name]] table of raw by body, the rule of config.ReplaceChannels: a block runs from its header to its last
+// key line before the next header, so comments between two tables stay (blank lines alone between two go with them); body goes where the
+// first block was, else to the end
+const spliceTables = (raw, name, body) => { const L = raw ? raw.replace(/\n$/, '').split('\n') : [], cut = [], out = [];
+	let from = -1, last = -1, at = -1; const drop = (a, b) => { while (a < b) cut[a++] = true; }, end = () => { if (from >= 0) { if (at < 0) at = from; drop(from, last + 1); } from = -1; };
+	L.forEach((ln, i) => { const t = ln.trim(), n = tomlHdr(ln);
+		if (n === name) { end(); let j = i; while (j && !cut[j - 1] && !L[j - 1].trim()) j--; if (j && cut[j - 1]) drop(j, i); from = last = i; }
+		else if (n.startsWith(name + '.')) { if (from < 0) from = i; last = i; } else if (n) end(); else if (from >= 0 && t && t[0] !== '#') last = i; });
+	end(); body = body.trimEnd(); L.forEach((ln, i) => { if (i === at && body) out.push(body); if (!cut[i]) out.push(ln); });
+	if (at < 0 && body) { if (out.length && out[out.length - 1].trim()) out.push(''); out.push(body); } return out.join('\n') + '\n'; };
 // a channel as the editors hold it (copied: the preset editor and the stash never share arrays with the config or a preset detail)
 const chCopy = c => ({ name: c.name, pwm: +c.pwm, sensor: parts(c.sensor).join(','), curve: (c.curve || []).map(p => [+p[0], +p[1]]), critical: +c.critical, stop: stopN(c.stop),
 	hysteresis: +c.hysteresis || 0, min_on: normDur(c.min_on), ceiling: +c.ceiling || 0 });
@@ -919,8 +924,8 @@ const validateCurves = (chs = edState) => { const errs = []; for (const c of chs
 on('#cv-apply', 'click', async () => {
 	for (const k in ED) ED[k].sort(); const errs = validateCurves();
 	if (errs.length) return cvNotice('Not applied — fix these first:\n' + errs.join('\n'), 'err');
-	await loadConfig(); // fresh raw: [dashboard], [alert], [[schedule]] may have changed since the last read
-	const body = stripChannels(cfgRaw) + edState.map(tomlChannel).join('\n');
+	if (!await loadConfig()) return cvNotice('Not applied — the current config could not be read; your edits are kept.', 'err'); // fresh raw: [dashboard], [alert], [[schedule]] may have changed since the last read
+	const body = spliceTables(cfgRaw, 'channel', edState.map(tomlChannel).join('\n'));
 	try { const r = await api('/api/config?strict=1', { method: 'PUT', body, headers: { 'Content-Type': 'application/toml' } });
 		const cw = ceilingWarnings(), warn = (r.body && Array.isArray(r.body.warnings) && r.body.warnings.length ? 'Config warnings outside the channel tables:\n' + r.body.warnings.join('\n') + '\n' : '') + cw.join('\n');
 		cvNotice((r.status === 202 ? 'Written — restart required (channel set or profile changed): systemctl restart n5-fangov\n' : '') + warn, '');
@@ -1033,12 +1038,7 @@ const peChannel = (c, ro) => { const L = LIM, tbody = h('tbody');
 		h('div', { class: 'ptl2' }, h('table', null, h('thead', null, h('tr', null, h('th', null, '°C'), h('th', { title: TIP.duty }, 'duty'), h('th'), h('th'))), tbody), ro ? null : add)); };
 
 // Schedules page: editor + status; Save splices [[schedule]] like Apply splices [[channel]], PUT ?strict=1 (DESIGN 6b)
-const SC_HDR = /^\[\[\s*schedule\s*\]\]/, SC_DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
-const stripSchedules = raw => { const out = []; let skip = false;
-	for (const ln of raw.split('\n')) { const t = ln.trim();
-		if (SC_HDR.test(t)) { skip = true; continue; }
-		if (TOML_HDR.test(t)) skip = false;
-		if (!skip) out.push(ln); } return out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n\n'; };
+const SC_DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const tomlSchedule = e => `[[schedule]]\npreset = "${e.preset}"\n` + (e.fallback ? '' : `from = "${e.from}"\nto = "${e.to}"\n` + (e.days.length && e.days.length < 7 ? `days = [${SC_DAYS.filter(d => e.days.includes(d)).map(d => `"${d}"`).join(', ')}]\n` : ''));
 const scNotice = notice('#sc-notice'), scErr = notice('#sc-err'), inRel = ts => 'in ' + elapsed(Math.max(0, ts - Date.now() / 1000 | 0));
 let scState = null, scDirty = false, scStat = null, scNames = [], scStash = null;
@@ -1092,13 +1092,13 @@ async function loadSchedules() { if (!signedIn()) return; // the 60 s poll never
 		scStat = s.body || {}; scNames = (ps.body || []).map(p => p.name); renderScStatus();
 		if (!scDirty) { scState = (scStat.entries || []).map(e => ({ preset: e.preset || '', from: e.from || '', to: e.to || '', days: (e.days || []).filter(d => SC_DAYS.includes(d)), fallback: !!e.fallback, active: !!e.active })); scBuild(); }
 		else if (!$('#sc-tbl tbody').rows.length) scBuild(); // scStash restored after a sign-in: the table is still empty
-	} catch (e) { if (e.status === 401) return; scStat = scState = null; scSetDirty(false); kv($('#sc-kv'), [['scheduler', e.status === 501 ? 'unavailable (501)' : e.message]]); scNotice(''); scBuild(); } }
+	} catch (e) { if (e.status === 401) return; if (scDirty && scState && e.status !== 501) return scNotice('Not refreshed: ' + e.message + ' — your edits are kept.', 'warn'); scStat = scState = null; scSetDirty(false); kv($('#sc-kv'), [['scheduler', e.status === 501 ? 'unavailable (501)' : e.message]]); scNotice(''); scBuild(); } }
 on('#sc-add', 'click', () => { if (!scState) return; scState.push({ preset: scNames[0] || '', from: '', to: '', days: [], fallback: false }); scSetDirty(1); scBuild([scState.length - 1, 'select']); });
 on('#sc-revert', 'click', () => { scSetDirty(false); scErr(''); loadSchedules(); toast('Reverted', ''); });
 on('#sc-save', 'click', async () => { if (!scState) return; const errs = scValidate();
 	if (errs.length) return scErr('Not saved — fix these first:\n' + errs.join('\n'), 'err');
-	await loadConfig(); // splice into the file as it is now
-	const body = stripSchedules(cfgRaw) + scState.map(tomlSchedule).join('\n');
+	if (!await loadConfig()) return scErr('Not saved — the current config could not be read; your edits are kept.', 'err'); // splice into the file as it is now
+	const body = spliceTables(cfgRaw, 'schedule', scState.map(tomlSchedule).join('\n'));
 	try { const r = await api('/api/config?strict=1', { method: 'PUT', body, headers: { 'Content-Type': 'application/toml' } });
 		const warn = r.body && Array.isArray(r.body.warnings) && r.body.warnings.length ? 'Config warnings:\n' + r.body.warnings.join('\n') : '';
 		scErr((r.status === 202 ? 'Written — restart required: systemctl restart n5-fangov\n' : '') + warn, '');
@@ -1187,8 +1187,8 @@ function renderProfiles() {
 // loading & polling
 async function loadConfig() {
 	try { const r = await api('/api/config'); const b = r.body;
-		cfgRaw = b.raw || ''; cfg = b.config || { channel: [] };
-	} catch (e) { if (e.status !== 401) toast('config: ' + e.message, 'err'); }
+		cfgRaw = b.raw || ''; cfg = b.config || { channel: [] }; return true;
+	} catch (e) { if (e.status !== 401) toast('config: ' + e.message, 'err'); return false; }
 }
 // a reset bumps the generation; a late answer of the old load is dropped
 let histGen = 0;

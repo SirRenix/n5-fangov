@@ -273,3 +273,26 @@ func TestNewForConfigWebhook(t *testing.T) {
 		t.Error("Webhook must be a ContextSender")
 	}
 }
+
+// TestWebhookErrorNeverCarriesTheKey: net/http writes the URL as net/url
+// renders it, which is not always the text of the config (upper-case
+// scheme or host, unescaped characters in the query).
+func TestWebhookErrorNeverCarriesTheKey(t *testing.T) {
+	h := newHookServer(t)
+	host := strings.TrimPrefix(h.URL, "http://")
+	h.Close()
+	for _, u := range []string{
+		"http://" + host + "/n5?token=secret-key",
+		"HTTP://" + host + "/n5?token=secret-key",
+		"http://" + host + "/n5/secret-key path?token=secret-key",
+		"http://" + host + "/%zz?token=secret-key",
+	} {
+		err := (&Webhook{Logger: &recLogger{}, Hostname: "n5host", URL: u}).Send("stall", "x")
+		if err == nil {
+			t.Fatalf("%s: no error from a closed server", u)
+		}
+		if strings.Contains(err.Error(), "secret-key") {
+			t.Errorf("%s: key in the error: %v", u, err)
+		}
+	}
+}

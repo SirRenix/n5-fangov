@@ -24,9 +24,11 @@ import (
 // The input is the history tier, not the cycles: in production a 1-min
 // point is the mean of six 10-s cycles (a 5-min point of thirty), so the
 // preview applies hysteresis and min_on to means — short peaks are
-// smoothed, a hold may start or end a cycle earlier or later than in the
-// loop. The equality tests run the loop at a 60-s interval, where one
-// cycle is one point, for an exact comparison.
+// smoothed (a boost of the assist they started can be missing altogether),
+// a hold may start or end a cycle earlier or later than in the loop. The
+// first point starts at the held temperature the loop had there (seedHeld).
+// The equality tests run the loop at a 60-s interval, where one cycle is
+// one point, for an exact comparison.
 
 // Preview spans: the history tier they read and its step.
 const (
@@ -37,8 +39,8 @@ const (
 // PreviewNote is the note every preview carries; PreviewNoteWeek is added
 // for the 7 d span.
 const (
-	PreviewNote     = "Target duty from the recorded temperatures with the rules of the daemon; no feedback: more air would have lowered the temperatures, so the preview shows rather too much duty, never too little. The ramp (step_up/step_down) is not modelled. Past overrides, failsafe and sensor errors are in the actual line only."
-	PreviewNoteWeek = " 7 d works on 5-min means: hysteresis and min_on barely act, short peaks vanish."
+	PreviewNote     = "Target duty from the recorded temperatures with the rules of the daemon; no feedback: more air would have lowered the temperatures, so the preview tends to show too much duty. Every point is a mean (24 h: 1 min, 7 d: 5 min): short peaks, and an assist boost they started, can be missing. The ramp (step_up/step_down) is not modelled. Past overrides, failsafe and sensor errors are in the actual line only."
+	PreviewNoteWeek = " Over 7 d hysteresis and min_on barely act."
 	// PreviewMeasured is shown for an HDD channel with assist on in the
 	// preview: a measurement, not a prediction (there is no heat model).
 	PreviewMeasured = "Measured, not predicted: HDD fan 106 → 150 lowered the NVMe by 2.3–2.7 K and the drives by 0.5–0.9 K after 8–15 min (reference N5 Pro, 2026-11-16)."
@@ -99,10 +101,10 @@ type PreviewResult struct {
 
 // PreviewInput is what ComputePreview needs; everything is a copy.
 type PreviewInput struct {
-	Config  config.Config     // the draft: channels and [[assist]] tables to compute
-	Running map[string]string // running channel name → its sensor id (recorded as temp[name])
-	Points  []history.Point   // the tier of the span, oldest first
-	Span    time.Duration     // PreviewSpanDay or PreviewSpanWeek
+	Config  config.Config    // the draft: channels and [[assist]] tables to compute
+	Running []config.Channel // the running channels (their sensors are recorded as temp[name])
+	Points  []history.Point  // the tier of the span, oldest first
+	Span    time.Duration    // PreviewSpanDay or PreviewSpanWeek
 	// Ceiling yields the effective ceilings of a channel (the loop's
 	// ceilingOf); HDD reports an HDD channel (for PreviewMeasured).
 	Ceiling func(config.Channel) (int, []sensor.PartCeiling)
@@ -126,8 +128,8 @@ func ComputePreview(in PreviewInput) PreviewResult {
 		res.Note += PreviewNoteWeek
 	}
 	byID := map[string]string{} // sensor id → running channel recording it as temp[name]
-	for name, id := range in.Running {
-		byID[id] = name
+	for _, rc := range in.Running {
+		byID[rc.Sensor] = rc.Name
 	}
 	for _, cc := range in.Config.Channels {
 		res.Order = append(res.Order, cc.Name)
@@ -171,6 +173,9 @@ func previewChannel(cc config.Channel, ac *config.Assist, in PreviewInput, byID 
 	}
 	out := PreviewChannel{Series: make([]PreviewPoint, 0, len(in.Points))}
 	ch := fresh()
+	if held, ok := seedHeld(cc, in, step); ok {
+		ch.held, ch.heldOK = held, true
+	}
 	gap := int64(step * 3 / 2)
 	var prev int64
 	seen := false
@@ -245,6 +250,67 @@ func previewChannel(cc config.Channel, ac *config.Assist, in PreviewInput, byID 
 	mins := step / 60
 	out.Summary = &PreviewSummary{Actual: summarise(act, actAssist, mins), Preview: summarise(pre, preAssist, mins)}
 	return out
+}
+
+// seedHeld derives the hysteresis-held temperature (m°C) the loop had at the
+// first point of the history. The span cuts into a running regulation: a
+// channel that came from 39 °C holds that value at 40 °C with 2 °C of
+// hysteresis, possibly for days, and a start at the reading would be off by
+// one hysteresis step all the way (BACKLOG #65). The recorded duty gives the
+// held value back through the running curve: the reading itself when it
+// yields the duty, else the nearest value less than the hysteresis away —
+// whole degrees first, that is what drives report. ok is false, and the
+// preview starts at the reading, when the duty says nothing about the curve:
+// another sensor in the draft, a duty that does not stay the same for min_on
+// and one step (a ramp, a hold that may be running), an assist boost, or no
+// match within the hysteresis (an override, critical, a curve changed since
+// — one that happens to match is off by less than the hysteresis).
+func seedHeld(cc config.Channel, in PreviewInput, step int) (int, bool) {
+	i := slices.IndexFunc(in.Running, func(rc config.Channel) bool { return rc.Name == cc.Name })
+	if i < 0 || len(in.Points) == 0 || cc.Hysteresis <= 0 {
+		return 0, false
+	}
+	rc, p := in.Running[i], in.Points[0]
+	d, ok := p.Duty[cc.Name]
+	t, okT := p.Temp[cc.Name]
+	if rc.Sensor != cc.Sensor || rc.Hysteresis <= 0 || !ok || !okT || p.Assist[cc.Name] > 0 {
+		return 0, false
+	}
+	// a hold or a ramp shows as a duty that changes within min_on
+	settled := p.TS + int64(step) + int64(rc.MinOn/time.Second)
+	for j := 1; ; j++ {
+		if j == len(in.Points) || in.Points[j].Duty[cc.Name] != d {
+			return 0, false
+		}
+		if in.Points[j].TS >= settled {
+			break
+		}
+	}
+	milli := int(math.Round(t * 1000))
+	if !sensor.Plausible(milli) {
+		return 0, false
+	}
+	band := rc.Hysteresis * 1000
+	near := func(step int) (int, bool) {
+		lo, hi := milli-milli%step, milli-milli%step+step // the multiples around the reading
+		for lo > milli-band || hi < milli+band {
+			if lo > milli-band && Interpolate(rc.Curve, lo) == d {
+				return lo, true
+			}
+			if hi < milli+band && Interpolate(rc.Curve, hi) == d {
+				return hi, true
+			}
+			lo, hi = lo-step, hi+step
+		}
+		return 0, false
+	}
+	if Interpolate(rc.Curve, milli) == d {
+		return milli, true
+	}
+	if held, ok := near(1000); ok {
+		return held, true
+	}
+	return near(100)
 }
 
 // srcSeen tracks one assist source over the points: the first point it is
@@ -322,16 +388,12 @@ func (c *Controller) Preview(draft config.Config, span time.Duration) (PreviewRe
 		return PreviewResult{}, ErrPreviewBusy
 	}
 	defer c.previewing.Store(false)
-	running := map[string]string{}
-	for _, cc := range c.Config().Channels {
-		running[cc.Name] = cc.Sensor
-	}
 	if span != PreviewSpanWeek {
 		span = PreviewSpanDay
 	}
 	return ComputePreview(PreviewInput{
 		Config:  draft,
-		Running: running,
+		Running: c.Config().Channels,
 		Points:  c.hist.Range(span, 0),
 		Span:    span,
 		Ceiling: c.ceilingOf,
