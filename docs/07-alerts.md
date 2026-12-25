@@ -32,7 +32,8 @@ This is what the daemon does; it was exercised on one machine
 Every alert is written to the journal, whatever the transport: `ALERT[<kind>]: <text>`
 when the daemon raises it (priority err), then `ALERT[<kind>] sent via <transport>:
 <text>` when the sink has handed it on. With transport `off` the second line reads
-`suppressed (transport off)`; a failed delivery adds `alert: …` after it. An alert
+`suppressed (transport off)`; a failed delivery adds `alert: …` after it, and the kind is
+quiet for 2 minutes instead of its full cooldown. An alert
 inside its cooldown writes nothing (a start alert: `suppressed (last one … ago,
 cooldown …)`). Test alerts skip the cooldown, are kept under the recent alerts like any other alert
 (open, with an id), and produce only the `sent via` line.
@@ -162,7 +163,7 @@ the routing in one place; the PVE stack has its own webhook and Gotify targets.
 kind. Start alerts are cooled 30 minutes regardless; `kernel`, `restart`, `failed` and
 `schedule` are raised outside the controller and keep their own 30-minute stamps
 (`alert.<kind>` under `/run/n5-fangov/`). `restart` and `failed` come from
-`n5-fangov-onfailure.service`: when the main unit fails, it reads
+`n5-fangov-onfailure.service` (three tries when the delivery fails): when the main unit fails, it reads
 `Result`/`ExecMainStatus` and the status of the `ExecStartPre` (`check`) and
 `ExecStopPost` commands, waits 8 s and reports `restart` (daemon back) or `failed`
 (still down) with the real cause: a failed `check` is named as `start check failed:

@@ -74,7 +74,11 @@ func cmdServe(args []string) int {
 		return exitFail
 	}
 	if st.logFile != nil {
-		defer st.logFile.Close()
+		defer func() {
+			if st.logAsync.Close(2 * time.Second) {
+				_ = st.logFile.Close()
+			}
+		}()
 	}
 	if !st.dryRun {
 		release, ok := serveWriterLock(st)
@@ -134,6 +138,7 @@ type serveState struct {
 	alerter  alert.Sink      // what serve and the controller deliver through
 	store    logStore        // the log read side behind /api/log
 	logFile  *logfile.Writer // nil without [log].file; closed by cmdServe
+	logAsync *logfile.Async  // the queue in front of logFile
 
 	// evlog is the event log (<state dir>/events.json); evq writes to it
 	// for the controller and the alert ring without blocking them.
@@ -213,7 +218,10 @@ func serveConfig(st *serveState) bool {
 		if lf, err := newLogFile(lspec); err != nil {
 			log.Printf("log file: %v (journal only)", err)
 		} else {
-			teeLog(lf)
+			// through a queue: the regulation cycle logs, and a hanging
+			// disk must not hold it (#69)
+			st.logAsync = logfile.NewAsync(lf, 0)
+			teeLog(st.logAsync)
 			st.logFile = lf
 			st.store = lf
 			log.Printf("n5-fangov %s: log file %s (rotate above %d MiB, keep %d)", version.Version, lspec.File, lspec.MaxSizeMB, lspec.MaxFiles)

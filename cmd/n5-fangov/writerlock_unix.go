@@ -17,9 +17,6 @@ import (
 // their run. The run dir survives a daemon stop (RuntimeDirectoryPreserve).
 const writerLockName = "writer.lock"
 
-// errWriterBusy: another process holds the writer lock.
-var errWriterBusy = errors.New("another pwm writer holds the lock")
-
 // acquireWriterLock takes the exclusive writer lock (flock, released by
 // the kernel when the process ends, also on SIGKILL). who is recorded in
 // the file for the message another writer gets.
@@ -46,11 +43,7 @@ func acquireWriterLockChecked(dir, who string) (release func(), check func() str
 		n, _ := f.ReadAt(b, 0)
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			holder := strings.TrimSpace(string(b[:n]))
-			if holder == "" {
-				holder = "unknown process"
-			}
-			return nil, nil, fmt.Errorf("%w: %s (%s)", errWriterBusy, p, holder)
+			return nil, nil, &writerBusyError{path: p, holder: strings.TrimSpace(string(b[:n]))}
 		}
 		return nil, nil, fmt.Errorf("writer lock %s: %w", p, err)
 	}

@@ -109,6 +109,7 @@ func TestDeployUnitFile(t *testing.T) {
 		"/sys/class/hwmon",
 		"/sys/devices/platform",
 		path.Dir(alert.TemplatePath),
+		alert.QueuePath,
 	} {
 		if !rw[want] {
 			t.Errorf("ReadWritePaths lacks %s (have %v)", want, svc["ReadWritePaths"])
@@ -530,6 +531,55 @@ func TestOnfailureCause(t *testing.T) {
 			}
 			if strings.Contains(string(got), "code 0") {
 				t.Fatalf("cause names code 0:\n%s", got)
+			}
+		})
+	}
+}
+
+// TestOnfailureRetries (#72): an alert that `n5-fangov alert` reports as not
+// delivered is tried three times and leaves no cooldown stamp; one that goes
+// out on the second try is stamped.
+func TestOnfailureRetries(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed (runs in the bookworm image)")
+	}
+	script, err := filepath.Abs(filepath.Join(deployDir, "n5-fangov-onfailure"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		okFrom  int // the try that succeeds; 9 = none
+		tries   int
+		stamped bool
+	}{{"first try", 1, 1, true}, {"second try", 2, 2, true}, {"never", 9, 3, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			calls := filepath.Join(dir, "calls")
+			for n, body := range map[string]string{
+				"systemctl": "#!/bin/sh\n[ \"$1\" = is-active ] && echo failed\nexit 0\n",
+				"sleep":     "#!/bin/sh\nexit 0\n",
+				"dkms":      "#!/bin/sh\nexit 0\n",
+				"logger":    "#!/bin/sh\nexit 0\n",
+				"n5-fangov": "#!/bin/sh\necho x >> " + calls + "\n[ $(wc -l < " + calls + ") -ge " + strconv.Itoa(tc.okFrom) + " ]\n",
+			} {
+				if err := os.WriteFile(filepath.Join(dir, n), []byte(body), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run := filepath.Join(dir, "run")
+			cmd := exec.Command(bash, script)
+			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "N5FANGOV_RUN_DIR="+run, "N5FANGOV_BIN="+filepath.Join(dir, "n5-fangov"))
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("onfailure: %v\n%s", err, out)
+			}
+			b, _ := os.ReadFile(calls)
+			if n := strings.Count(string(b), "x"); n != tc.tries {
+				t.Errorf("tries = %d, want %d", n, tc.tries)
+			}
+			if _, err := os.Stat(filepath.Join(run, "alert.failed")); (err == nil) != tc.stamped {
+				t.Errorf("stamp present: %v, want %v", err == nil, tc.stamped)
 			}
 		})
 	}

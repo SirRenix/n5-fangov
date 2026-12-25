@@ -22,6 +22,10 @@ import (
 //go:embed templates/*.hbs
 var templateFS embed.FS
 
+// QueuePath is where PVE::Notify puts a notification since Proxmox VE 9.3
+// (pve-notify-worker sends it); the unit's sandbox must leave it writable.
+const QueuePath = "/var/lib/pve-manager/notifications/queue"
+
 // TemplatePath is the PVE override directory for notification templates:
 // files there take precedence over /usr/share/pve-manager/templates/default
 // and live on pmxcfs (cluster-wide, modes ignored).

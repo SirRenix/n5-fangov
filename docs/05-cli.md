@@ -279,7 +279,9 @@ names the holder. `serve` refuses to start only when `validate` or `test` holds 
 lock; any other lock error (run directory not writable) lets it start without the lock,
 with a journal warning and the alert `start` (cooling before the lock). `failsafe` (the unit's `ExecStopPost`) writes nothing while
 `validate` or `test` holds it, because that run restores its own channels. The kernel
-drops the lock when the process ends, also on `kill -9`. `serve --dry-run` and
+drops the lock when the process ends, also on `kill -9`. A daemon that hangs in a disk or
+driver call cannot end and keeps the lock; `failsafe` recognises it and sets the safe
+state anyway. `serve --dry-run` and
 `validate --dry-run` take no lock.
 
 ## API tokens

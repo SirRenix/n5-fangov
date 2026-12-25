@@ -46,6 +46,14 @@ type Alerter interface {
 	Alert(kind, msg string)
 }
 
+// AlertSender is an Alerter that reports a failed delivery (every sink of
+// internal/alert does). Only then can the cooldown tell a delivered alert
+// from a lost one (alertFailed).
+type AlertSender interface {
+	Alerter
+	Send(kind, msg string) error
+}
+
 // Logger is satisfied by *log.Logger.
 type Logger interface {
 	Printf(format string, args ...any)
@@ -154,6 +162,16 @@ const rewriteEvery = 6
 // historySaveEvery is how often the loop persists the history store
 // (Options.Now readings); Stop saves once more.
 const historySaveEvery = 10 * time.Minute
+
+// historyStopWait bounds Stop's last history save: with a hanging disk the
+// daemon still ends in time and gives the writer lock back (#68), instead
+// of being killed at TimeoutStopSec.
+const historyStopWait = 5 * time.Second
+
+// alertRetry is how long an alert kind stays quiet after a failed delivery
+// (instead of the whole AlertCooldown): the next alert of the kind goes out
+// then, and a broken transport is not started once per cycle.
+const alertRetry = 2 * time.Minute
 
 // resolveEvery re-resolves all sensors every N cycles (Bash: hwmon re-resolve
 // every 60 cycles), so devices that re-enumerated are picked up.
@@ -269,6 +287,8 @@ type Controller struct {
 	overrides map[string]int
 	snap      Snapshot
 	hist      *history.Store   // tiered history (raw 2 h, 1-min 24 h, 5-min 7 d)
+	saveHist  func() error     // hist.Save; tests replace it (immutable after New)
+	saving    atomic.Bool      // a background history save is running
 	alerts    map[string]int64 // kind → unix ts of last delivered alert (snapshot, stamp files)
 	// alertAt is the in-memory cooldown clock per kind: Options.Now()
 	// readings, which carry a monotonic reading in production, so a wall
@@ -400,6 +420,7 @@ func New(cfg config.Config, dev profile.Device, sensors SensorFactory, alerter A
 	c.kick = make(chan struct{}, 1)
 	c.cfg = cfg.Clone()
 	c.hist = history.New(opts.HistoryFile, c.cfg.Daemon.Interval, opts.Now, c.log.Printf)
+	c.saveHist = c.hist.Save
 	if opts.RunDir != "" {
 		if err := os.MkdirAll(opts.RunDir, 0o755); err != nil {
 			c.log.Printf("control: run dir %s: %v (state files disabled)", opts.RunDir, err)
@@ -637,16 +658,48 @@ func (c *Controller) endSpansAtStop() {
 	}
 }
 
-// saveHistory persists the history store every historySaveEvery (loop
-// goroutine only; Stop saves once more). Write failures are logged by
-// the store itself, once.
+// saveHistory persists the history store every historySaveEvery (called by
+// the loop goroutine only; Stop saves once more). The write runs on its own
+// goroutine: it ends with an fsync, and a disk that hangs there must not
+// hold the regulation (#69). While a save is still running no second one is
+// started; that is logged once. Write failures are logged by the store
+// itself, once.
 func (c *Controller) saveHistory() {
 	now := c.opts.Now()
 	if now.Sub(c.lastSave) < historySaveEvery {
 		return
 	}
 	c.lastSave = now
-	_ = c.hist.Save()
+	if !c.saving.CompareAndSwap(false, true) {
+		c.logOnce("history.save", "%shistory: the previous save has not finished after %s (disk hanging?); regulation goes on", logfile.PrefixWarning, historySaveEvery)
+		return
+	}
+	go func() {
+		defer c.saving.Store(false)
+		defer func() {
+			if r := recover(); r != nil {
+				c.log.Printf("%shistory: save panicked: %v", logfile.PrefixErr, r)
+			}
+		}()
+		_ = c.saveHist()
+		c.logClear("history.save")
+	}()
+}
+
+// saveHistoryAtStop is Stop's last save, given up after wait.
+func (c *Controller) saveHistoryAtStop(wait time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = c.saveHist()
+	}()
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+		c.log.Printf("%shistory: the last save has not finished after %s (disk hanging?), stopping without it", logfile.PrefixWarning, wait)
+	}
 }
 
 func (c *Controller) interval() time.Duration {
@@ -1529,12 +1582,12 @@ func (c *Controller) failsafeAll(chans []*channel, mode Mode) (allFailed bool) {
 // it) and sets the stopped flag first, so a cycle that is in progress
 // skips its write phase. The history file is written after hwMu is
 // released — the store has its own lock, and a slow disk must not hold
-// the hardware mutex.
+// the hardware mutex — and given up after historyStopWait.
 func (c *Controller) Stop() {
 	c.stopOnce.Do(func() {
 		c.stopped.Store(true)
 		c.safeStopLocked()
-		_ = c.hist.Save()
+		c.saveHistoryAtStop(historyStopWait)
 	})
 }
 
@@ -2189,7 +2242,9 @@ func (c *Controller) loadOverrides() {
 // that lies in the future — the wall clock stepped back after the stamp
 // was written — counts as expired and is overwritten, like serve's
 // start-up cooldown does, instead of silencing the kind until the clock
-// catches up.
+// catches up. The stamp is written before the delivery, so that nothing
+// sends the kind twice meanwhile; a failed delivery cuts it to alertRetry
+// (alertFailed).
 func (c *Controller) raise(kind, msg string) {
 	nowT := c.opts.Now()
 	now := nowT.Unix()
@@ -2217,24 +2272,75 @@ func (c *Controller) raise(kind, msg string) {
 		}
 		return
 	}
+	prev, hadPrev := c.alerts[kind]
 	c.alerts[kind] = now
 	c.alertAt[kind] = nowT
 	delete(c.suppMarked, kind)
 	c.mu.Unlock()
-	if c.opts.RunDir != "" {
-		stamp := filepath.Join(c.opts.RunDir, "alert."+kind)
-		if err := os.WriteFile(stamp, []byte(strconv.FormatInt(now, 10)+"\n"), 0o644); err != nil {
-			c.logOnce("stamp."+kind, "alert stamp %s: %v (cooldown kept in memory only)", stamp, err)
-		} else {
-			c.logClear("stamp." + kind)
-		}
-	}
+	c.writeAlertStamp(kind, now)
 	c.log.Printf("%sALERT[%s]: %s", logfile.PrefixErr, kind, msg)
+	failed := func() { c.alertFailed(kind, nowT, prev, hadPrev) }
 	if c.opts.SyncAlerts {
+		c.send(kind, msg, failed)
+		return
+	}
+	go c.deliver(kind, msg, failed)
+}
+
+// writeAlertStamp writes the cooldown stamp RunDir/alert.<kind>.
+func (c *Controller) writeAlertStamp(kind string, ts int64) {
+	if c.opts.RunDir == "" {
+		return
+	}
+	stamp := filepath.Join(c.opts.RunDir, "alert."+kind)
+	if err := os.WriteFile(stamp, []byte(strconv.FormatInt(ts, 10)+"\n"), 0o644); err != nil {
+		c.logOnce("stamp."+kind, "alert stamp %s: %v (cooldown kept in memory only)", stamp, err)
+	} else {
+		c.logClear("stamp." + kind)
+	}
+}
+
+// send hands one alert to the sink and calls failed when the sink reports
+// that it was not delivered.
+func (c *Controller) send(kind, msg string, failed func()) {
+	s, ok := c.alert.(AlertSender)
+	if !ok {
 		c.alert.Alert(kind, msg)
 		return
 	}
-	go c.deliver(kind, msg)
+	if err := s.Send(kind, msg); err != nil {
+		c.log.Printf("alert: %v", err)
+		failed()
+	}
+}
+
+// alertFailed shortens the cooldown of a kind whose alert, raised at at, was
+// not delivered: it ends alertRetry from now, in memory and in the stamp
+// file, so the next alert of the kind is sent instead of being suppressed
+// for a delivery that never happened. prev is the last delivered one
+// (snapshot). A cooldown not longer than alertRetry stays as it is, and so
+// does one that a later alert started.
+func (c *Controller) alertFailed(kind string, at time.Time, prev int64, hadPrev bool) {
+	now := c.opts.Now()
+	c.mu.Lock()
+	if !c.alertAt[kind].Equal(at) {
+		c.mu.Unlock()
+		return
+	}
+	if hadPrev {
+		c.alerts[kind] = prev
+	} else {
+		delete(c.alerts, kind)
+	}
+	cool := c.cfg.Daemon.AlertCooldown
+	if cool <= alertRetry {
+		c.mu.Unlock()
+		return
+	}
+	back := now.Add(alertRetry - cool)
+	c.alertAt[kind] = back
+	c.mu.Unlock()
+	c.writeAlertStamp(kind, back.Unix())
 }
 
 // event hands one daemon event to Options.Events (non-blocking: serve
@@ -2252,13 +2358,14 @@ func (c *Controller) eventBy(kind, ch, text, by string) {
 
 // deliver runs a sink on its own goroutine. The Sink contract says "never
 // panic", but a panic there must cost the alert, not the regulation loop.
-func (c *Controller) deliver(kind, msg string) {
+func (c *Controller) deliver(kind, msg string, failed func()) {
 	defer func() {
 		if r := recover(); r != nil {
 			c.log.Printf("%salert sink panicked delivering %s: %v", logfile.PrefixErr, kind, r)
+			failed()
 		}
 	}()
-	c.alert.Alert(kind, msg)
+	c.send(kind, msg, failed)
 }
 
 func (c *Controller) loadAlertStamps() {

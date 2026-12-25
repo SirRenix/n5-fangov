@@ -588,12 +588,29 @@ func newAlerter() alert.Sink {
 
 // sendAlert delivers one alert immediately (no cooldown). Used by the
 // hidden `alert` subcommand (onfailure unit); serve uses sendAlertCooled.
-func sendAlert(a alert.Sink, kind, msg string) { a.Alert(kind, msg) }
+// The error is the delivery failure, logged here; a sink that cannot report
+// one counts as delivered.
+func sendAlert(a alert.Sink, kind, msg string) error {
+	s, ok := a.(alert.Sender)
+	if !ok {
+		a.Alert(kind, msg)
+		return nil
+	}
+	err := s.Send(kind, msg)
+	if err != nil {
+		log.Printf("alert: %v", err)
+	}
+	return err
+}
 
 // startAlertCooldown is the minimum gap between two start-up alerts of the
 // same kind. A daemon caught in a restart loop (Restart=always, RestartSec=5)
 // would otherwise send one PVE notification per attempt.
 const startAlertCooldown = 30 * time.Minute
+
+// startAlertRetry is what is left of startAlertCooldown after a failed
+// delivery (control.alertRetry for the start-up alerts).
+const startAlertRetry = 2 * time.Minute
 
 // sendAlertCooled delivers an alert unless one of the same kind went out
 // within startAlertCooldown (see stampAlert). An unusable run dir means no
@@ -602,7 +619,23 @@ func sendAlertCooled(runDir string, a alert.Sink, kind, msg string) {
 	if !stampAlert(runDir, kind, msg) {
 		return
 	}
-	a.Alert(kind, msg)
+	if sendAlert(a, kind, msg) != nil {
+		cutStamp(runDir, kind)
+	}
+}
+
+// cutStamp shortens the cooldown of a start-up alert that was not
+// delivered to startAlertRetry, so the next one of the kind is not
+// suppressed for a delivery that never happened.
+func cutStamp(runDir, kind string) {
+	if runDir == "" {
+		return
+	}
+	ts := time.Now().Add(startAlertRetry - startAlertCooldown).Unix()
+	stamp := filepath.Join(runDir, "alert."+kind)
+	if err := os.WriteFile(stamp, []byte(strconv.FormatInt(ts, 10)+"\n"), 0o644); err != nil {
+		log.Printf("alert stamp %s: %v", stamp, err)
+	}
 }
 
 // stampAlert is the cooldown half of a start-up alert: false when one of
@@ -646,9 +679,12 @@ func startAlert(runDir string, a alert.Sink, kind, msg string) {
 		defer func() {
 			if r := recover(); r != nil {
 				log.Printf("%salert sink panicked delivering %s: %v", logError, kind, r)
+				cutStamp(runDir, kind)
 			}
 		}()
-		a.Alert(kind, msg)
+		if sendAlert(a, kind, msg) != nil {
+			cutStamp(runDir, kind)
+		}
 	}()
 }
 

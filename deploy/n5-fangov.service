@@ -58,7 +58,7 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 # "-" = do not fail the start when the path is absent. The postfix
 # maildrop is for the mail(1)/sendmail alert path on non-PVE hosts;
-# PVE::Notify with an SMTP target needs no extra path. NOTE: that mail path
+# PVE::Notify needs the notification queue below. NOTE: that mail path
 # also needs CAP_DAC_OVERRIDE (maildrop is 0730 postfix:postdrop and
 # NoNewPrivileges suppresses postdrop's setgid) — see docs/08-https-security.md "Hardening".
 # /etc/pve/notification-templates: the dashboard's "install template" button
@@ -66,7 +66,10 @@ ProtectSystem=strict
 # host: a process under this sandbox creates and removes a file in that
 # directory). The directory itself must exist — a fresh box gets it from
 # install.sh or `n5-fangov alerts template` (both run outside the sandbox).
-ReadWritePaths=-/etc/n5-fangov -/run/n5-fangov -/var/log/n5-fangov -/var/lib/n5-fangov -/sys/class/hwmon -/sys/devices/platform -/var/spool/postfix/maildrop -/etc/pve/notification-templates
+# /var/lib/pve-manager/notifications/queue: since Proxmox VE 9.3 PVE::Notify
+# only puts the message there and pve-notify-worker sends it; without this
+# path every alert fails with a read-only file system.
+ReadWritePaths=-/etc/n5-fangov -/run/n5-fangov -/var/log/n5-fangov -/var/lib/n5-fangov -/sys/class/hwmon -/sys/devices/platform -/var/spool/postfix/maildrop -/etc/pve/notification-templates -/var/lib/pve-manager/notifications/queue
 ProtectHome=yes
 PrivateTmp=yes
 # /dev holds only the pseudo devices; [log].file must be under /var/log
