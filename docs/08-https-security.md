@@ -360,7 +360,8 @@ A reverse proxy (Caddy, nginx, the PVE proxy) terminating TLS in front of
 
 The unit runs sandboxed (`deploy/n5-fangov.service`). The list is the contract; verify
 on real hardware after every change, because `/sys` writes are what most sandboxes
-forbid. `make verify-deploy` checks the units ([Build](11-development.md#build)).
+forbid. One command runs outside it, before the daemon: `udevadm settle` (`+` in
+`ExecStartPre`), which only waits for udev. `make verify-deploy` checks the units ([Build](11-development.md#build)).
 
 | Setting | Effect |
 |---|---|

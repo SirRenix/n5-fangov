@@ -300,8 +300,10 @@ environment variables do not.
 - Without `--listen none` it wants the address of `[web]`, which the running daemon holds;
   give another one with `--listen`.
 - Alerts are delivered over the configured transport, with a cooldown of their own.
-- The config file is the live one: a change made on its dashboard writes it, without
-  keeping a version. Use `--config` with a copy to try changes.
+- What you change on its dashboard or through its socket changes the live files: the config
+  file (without keeping a version), the presets, and an uploaded certificate beside the
+  config, which a certificate reset deletes. Use `--config` with a copy in another directory
+  to try changes; the presets are the live ones even then.
 
 ## API tokens
 
