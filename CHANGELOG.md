@@ -19,9 +19,9 @@ directory that the sandbox of the daemon did not let it write to, so alerts of t
 daemon (sensor, stall, critical temperature, …) could not be delivered. The fans were not
 affected. After the update, send a test alert from the *Alerts* page.
 
-Also fixed: a hanging system disk no longer stops the regulation, the safe state is set
-even when the ended daemon cannot be killed, and an alert that could not be delivered no
-longer silences its kind for 30 minutes. Curves, assist and the config format are unchanged.
+Also fixed: saving the chart history and writing the log file no longer hold the regulation
+when the disk hangs, the safe state is set even when the ended daemon cannot be killed, and
+an alert that could not be delivered silences its kind for 2 minutes instead of 30. Curves, assist and the config format are unchanged.
 
 ### Fixed
 
@@ -29,7 +29,7 @@ longer silences its kind for 30 minutes. Curves, assist and the config format ar
   `/var/lib/pve-manager/notifications/queue` there and `pve-notify-worker` sends it; the
   directory is now in the unit's `ReadWritePaths`. The directory must exist when the daemon
   starts: after an upgrade to 9.3 restart the daemon (or the host).
-- **A hanging disk held the regulation (BACKLOG #69).** The chart history was written, with
+- **History and log file held the regulation on a hanging disk (BACKLOG #69).** The chart history was written, with
   an fsync, inside the regulation cycle every 10 minutes, and so was the log file on every
   line. Both now run beside the loop. A save that does not finish is logged once; the last
   save at a stop is given up after 5 s.
@@ -40,7 +40,8 @@ longer silences its kind for 30 minutes. Curves, assist and the config format ar
   `test` is still left alone. Reading the config there is bounded to 3 s, then the built-in
   safe state applies.
 - **A lost alert silenced its kind (BACKLOG #72).** After a failed delivery the cooldown is
-  now 2 minutes instead of the full one. `n5-fangov alert` exits 1 when the delivery
+  now 2 minutes instead of the full one; the next alert of the kind goes out then, the lost
+  one is not sent again (it stays in the journal and in the list). `n5-fangov alert` exits 1 when the delivery
   failed; the failure script of the unit then tries three times and writes no cooldown.
 
 ## [0.7.0] — 2026-12-25
@@ -1833,4 +1834,5 @@ of `v0.2.0`.
 
 Releases before 0.3.1 (0.1.0 – 0.3.0-rc1) were removed from GitHub on 2026-09-19 together
 with their tags; their history stays in this file. 0.3.1 is the last 0.3.x release, every
-0.4.x tag stays.
+0.4.x tag stays. The release candidates have no release page any more since 0.7.1; their tags
+and their sections here stay.

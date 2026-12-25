@@ -720,6 +720,9 @@ type controlOpts struct {
 	PanicRefusal func() string
 }
 
+// The controller reads delivery failures from the sink serve hands it (#72).
+var _ control.AlertSender = (*alert.Ring)(nil)
+
 func newController(cfg config.Config, dev profile.Device, f sensorFactory, a alert.Sink, o controlOpts) (*control.Controller, error) {
 	return control.New(cfg, dev, f.controlFactory(), a, control.Options{
 		DryRun:      o.DryRun,
