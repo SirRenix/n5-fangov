@@ -81,6 +81,7 @@ type alertsResp struct {
 	WebhookFormat string `json:"webhook_format"`
 	PVEAvailable  bool   `json:"pve_available"`
 	MailAvailable bool   `json:"mail_available"`
+	Problem       string `json:"problem"`
 	Template      struct {
 		Installed bool   `json:"installed"`
 		Current   bool   `json:"current"`
@@ -164,6 +165,9 @@ func printAlertStatus(r alertsResp, source string) {
 		fmt.Printf("webhook:      %s (%s)\n", alert.RedactURL(r.WebhookURL), r.WebhookFormat)
 	}
 	fmt.Printf("available:    pve-notify=%s  mail=%s\n", yesNo(r.PVEAvailable), yesNo(r.MailAvailable))
+	if r.Problem != "" {
+		fmt.Printf("PROBLEM:      %s\n", r.Problem)
+	}
 	tmpl := "not installed"
 	switch {
 	case r.Template.Installed && r.Template.Current:

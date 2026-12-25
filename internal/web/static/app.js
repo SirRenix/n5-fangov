@@ -589,7 +589,7 @@ async function loadSystem() { if (!signedIn()) return;
 on('#sy-refresh', 'click', loadSystem);
 // alerts list (Overview card + Alerts page); `error` = raised but not delivered. Open alerts first, acknowledged ones folded
 // below; ack (Alerts page) adds an Ack button per open alert — acknowledging changes the display only
-const alertLi = (a, ack) => h('li', null, h('span', { class: 'k ' + a.kind }, a.kind), h('span', { class: 'msg' }, a.msg || '', a.error ? h('span', { class: 'de' }, 'not delivered: ' + a.error) : null,
+const alertLi = (a, ack) => h('li', null, h('span', { class: 'k ' + a.kind }, a.kind), h('span', { class: 'msg' }, a.msg || '', a.error ? h('span', { class: 'de' }, 'not delivered: ' + a.error, a.attempts > 1 ? [` (${a.attempts} tries, last `, tm(a.last_ts), ')'] : null) : null,
 	a.ack_ts ? h('span', { class: 'ak' }, 'acknowledged by ' + a.ack_by) : null), tm(a.ts), ack && !a.ack_ts && a.id ? h('button', { class: 'btn sm', type: 'button', onclick: () => ackAl({ ids: [a.id] }) }, 'Ack') : null);
 const alertList = (el, recent, empty, ack) => { clear(el); if (!recent.length) el.append(h('li', { class: 'empty' }, empty || 'no alerts'));
 	const dn = recent.filter(a => a.ack_ts); for (const a of recent) if (!a.ack_ts) el.append(alertLi(a, ack));
@@ -1115,7 +1115,7 @@ function renderAlertsTab() {
 	const a = alerts; if (!a) return; const t = a.template || {}, sel = $('#al-transport');
 	for (const o of sel.options) { const av = o.value === 'pve' ? a.pve_available : o.value === 'mail' ? a.mail_available : true; o.disabled = !av; o.textContent = o.value + (av ? '' : ' (not available)'); }
 	if (!alDirty) { sel.value = a.transport || 'auto'; $('#al-mailto').value = a.mail_to || ''; $('#al-wh').value = a.webhook_url || ''; $('#al-whf').value = a.webhook_format || 'json'; } transVis();
-	const av = x => x ? 'available' : 'not available'; kv($('#al-status'), [['effective', a.effective || '—'], ['pve-notify', av(a.pve_available)], ['mail(1)', av(a.mail_available) + (a.mail_available ? '' : ' — apt install bsd-mailx or choose pve/log')],
+	const av = x => x ? 'available' : 'not available'; kv($('#al-status'), [['effective', a.problem ? h('dd', null, a.effective, h('span', { class: 't-crit' }, ' — ' + a.problem)) : a.effective || '—'], ['pve-notify', av(a.pve_available)], ['mail(1)', av(a.mail_available) + (a.mail_available ? '' : ' — apt install bsd-mailx or choose pve/log')],
 		['webhook', a.webhook_url ? h('dd', { class: 'mono' }, `${a.webhook_url} (${a.webhook_format || 'json'})`) : 'no URL configured'], ['cooldown', fmtDur(a.cooldown)]]);
 	$('#al-tpl-card').hidden = !a.pve_available;
 	const yn = x => x ? 'yes' : 'no'; kv($('#al-tpl'), [['installed', yn(t.installed)], ['current', !t.installed ? '—' : t.current ? 'yes' : 'no — outdated'], ['writable', yn(t.writable)], ['path', h('dd', { class: 'mono' }, t.path || '—')]]);
@@ -1196,7 +1196,8 @@ let histGen = 0;
 const maxPts = rg => { if (rg.maxPoints) return rg.maxPoints; const iv = cfg && cfg.daemon ? durS(cfg.daemon.interval) : 0; return iv > 0 ? Math.ceil(rg.windowS / iv) + 12 : Infinity; };
 // 2 h: incremental (since); 24 h / 7 d: the averaged tier is reloaded whole (bucket means change until the bucket closes)
 async function loadHistory() {
-	const g = histGen, rg = R(), inc = !!(rg.since && lastTs), evp = loadEvents();
+	// the daemon's clock was set back behind the newest point: since would hide everything until it catches up
+	const g = histGen, rg = R(), inc = !!(rg.since && lastTs && !(snap && snap.ts > 0 && snap.ts < lastTs - 60)), evp = loadEvents();
 	try { const r = await api(`/api/history?minutes=${rg.minutes}` + (inc ? '&since=' + lastTs : '')); if (g !== histGen) return;
 		const pts = (r.body || []).filter(p => !inc || p.ts > lastTs).sort((a, b) => a.ts - b.ts);
 		if (!inc) hist = [];

@@ -127,7 +127,11 @@ func (v *healthView) cached() map[string]any {
 }
 
 func (v *healthView) build() map[string]any {
-	checks, summary := healthItems(runChecks(v.cfgPath, v.dir))
+	res := runChecks(v.cfgPath, v.dir)
+	if v.alerts != nil {
+		res = withAlertProblem(res, v.alerts.problem())
+	}
+	checks, summary := healthItems(res)
 	if !v.modulesVisible() {
 		// dkms status cannot see the built modules either: not a finding
 		for i := range checks {

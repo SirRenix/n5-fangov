@@ -1,7 +1,11 @@
 [Unit]
 Description=n5-fangov guarded fan control (Proxmox VE / Debian)
 Documentation=https://github.com/SirRenix/n5-fangov
-After=systemd-modules-load.service
+# udev loads the N5 Pro fan driver (DMI alias): wait until it has worked through
+# the devices of the boot, or check runs before the driver is there and uses up
+# the starts below. The unit exists on every systemd host.
+Wants=systemd-udev-settle.service
+After=systemd-modules-load.service systemd-udev-settle.service
 # n5-fand is the predecessor; both must never regulate at the same time
 Conflicts=n5-fand.service
 # After 5 failed starts within 5 min the unit stays "failed" -> OnFailure alerts

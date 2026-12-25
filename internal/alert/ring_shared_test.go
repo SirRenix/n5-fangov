@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Two rings on one file stand for the daemon and a CLI run without the
@@ -187,4 +188,38 @@ func readFile(t *testing.T, path string) []Record {
 		t.Fatal(err)
 	}
 	return recs
+}
+
+// TestRingSharedFileContinues: two rings on one file (daemon and CLI) count
+// the tries of one alert together; a merge keeps the higher count and the
+// acknowledgement and never makes a second record of it.
+func TestRingSharedFileContinues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "alerts.json")
+	now := time.Unix(1_790_000_000, 0)
+	clock := func() time.Time { return now }
+	a, b := NewRing(&brokenSink{}, path, nil), NewRing(&brokenSink{}, path, nil)
+	a.now, b.now = clock, clock
+	for i := 0; i < 6; i++ {
+		r := a
+		if i%2 == 1 {
+			r = b
+		}
+		r.Alert("failed", "n5-fangov is DOWN")
+		now = now.Add(time.Minute)
+	}
+	a.Open() // reads the file again
+	for _, r := range []*Ring{a, b, NewRing(&brokenSink{}, path, nil)} {
+		if recs := r.Recent(0); len(recs) != 1 || recs[0].Attempts != 6 || recs[0].ID != 1 {
+			t.Fatalf("records: %+v", recs)
+		}
+	}
+	first := Record{ID: 1, TS: 100, Kind: "temp", Msg: "m", Error: "e1", AckTS: 150, AckBy: "cli"}
+	later := Record{ID: 1, TS: 100, Kind: "temp", Msg: "m", Error: "e3", Attempts: 3, LastTS: 220}
+	want := later
+	want.AckTS, want.AckBy = 150, "cli"
+	for _, c := range [][2]Record{{first, later}, {later, first}} {
+		if out, last := mergeRecords(c[:1], c[1:], 1); len(out) != 1 || out[0] != want || last != 1 {
+			t.Errorf("merge %+v: %+v (last %d)", c, out, last)
+		}
+	}
 }

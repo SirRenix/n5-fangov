@@ -123,6 +123,27 @@ func TestAccountStore(t *testing.T) {
 	}
 }
 
+// TestAccountStoreRehash: Rehash writes only over the credentials it was
+// given; a password or user changed in the file meanwhile stays.
+func TestAccountStoreRehash(t *testing.T) {
+	cfgPath := writeStoreConfig(t)
+	cfg, _ := parseConfig([]byte(storeConfig))
+	s := newAccountStore(cfgPath, webOf(cfg), nil)
+	was := s.Current()
+	h := passwordHash("admin", "secret-1")
+	got, done, err := s.Rehash(was, h)
+	if err != nil || !done || got.PasswordHash != h || got.User != was.User || s.Current() != got {
+		t.Fatalf("rehash: %+v %v %v", got, done, err)
+	}
+	before, _ := os.ReadFile(cfgPath)
+	if _, done, err := s.Rehash(was, passwordHash("admin", "secret-2")); done || err != nil {
+		t.Errorf("rehash over other credentials: %v %v", done, err)
+	}
+	if after, _ := os.ReadFile(cfgPath); string(after) != string(before) || s.Current() != got {
+		t.Errorf("declined rehash changed something: %+v\n%s", s.Current(), after)
+	}
+}
+
 // TestAccountStoreReadsFile: a [web] change that bypassed the store
 // (PUT /api/config, import) is the base of the next Update; s.cur follows
 // what was written.

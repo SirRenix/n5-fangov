@@ -313,9 +313,15 @@ type Server struct {
 	// openapi is the document rendered from the route table at New.
 	openapi     []byte
 	openapiETag string
-	// upgradeMu serialises upgradeLegacyHash: two successful logins in
-	// the same instant must not both rewrite the file.
+	// upgradeMu serialises the credential writes with the swap of the
+	// credentials in effect: two successful logins in the same instant must
+	// not both upgrade a legacy hash, and an upgrade must not follow an
+	// account change (applyAccount) with the old credentials.
 	upgradeMu sync.Mutex
+	// upgradeOff: the file holds other credentials than the ones in effect
+	// (changed with the CLI or by hand, in effect after a restart), so the
+	// legacy hash in memory is not upgraded any more. Guarded by upgradeMu.
+	upgradeOff bool
 	// tlsNoise summarises rejected TLS handshakes (browsers without the CA).
 	tlsNoise *handshakeFilter
 }
@@ -786,7 +792,9 @@ func (s *Server) resolveBearer(w http.ResponseWriter, r *http.Request, secret st
 // simply stays. The sessions are kept: the epoch follows the new hash so
 // the mirror file is still loaded after a restart. Concurrent successful
 // verifications are serialised; the second one finds the PBKDF2 hash in
-// effect and returns (one Account.Update, not one per request).
+// effect and returns (one Account.Rehash, not one per request). A password
+// changed in the file meanwhile (n5-fangov passwd, an edit by hand) stays:
+// the store writes only over the hash that was verified.
 func (s *Server) upgradeLegacyHash(user, password string) {
 	if s.deps.Account == nil {
 		return
@@ -800,14 +808,21 @@ func (s *Server) upgradeLegacyHash(user, password string) {
 	}
 	s.upgradeMu.Lock()
 	defer s.upgradeMu.Unlock()
-	if !isLegacy() {
+	if s.upgradeOff || !isLegacy() {
 		return
 	}
+	was := s.authCfg()
 	var next AuthConfig
+	var done bool
 	hash := PasswordHash(user, password) // PBKDF2 before the write turn
-	_, err := s.asBy("", func() (err error) { next, err = s.deps.Account.Update("", hash); return err })
+	_, err := s.asBy("", func() (err error) { next, done, err = s.deps.Account.Rehash(was, hash); return err })
 	if err != nil {
 		s.logf("web: legacy password hash not upgraded: %v", err)
+		return
+	}
+	if !done {
+		s.upgradeOff = true
+		s.logf("web: legacy password hash not upgraded: the config file holds other credentials, in effect after a restart")
 		return
 	}
 	s.auth.Store(&next)

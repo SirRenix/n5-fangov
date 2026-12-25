@@ -152,6 +152,103 @@ func TestBucketMeanSkipsUnknownDuty(t *testing.T) {
 	}
 }
 
+// counts returns the lengths and the newest timestamps of the three tiers.
+func counts(s *Store) (n [3]int, newest [3]int64) {
+	for i, span := range []time.Duration{RawSpan, Min1Span, Min5Span} {
+		pts := s.Range(span, 0)
+		if n[i] = len(pts); n[i] > 0 {
+			newest[i] = pts[n[i]-1].TS
+		}
+		for j := 1; j < len(pts); j++ {
+			if pts[j].TS <= pts[j-1].TS {
+				panic(fmt.Sprintf("tier %d not in order at %d", i, j))
+			}
+		}
+	}
+	return n, newest
+}
+
+// TestClockSetBack: the clock ran 3 h ahead and is corrected. The points
+// recorded ahead are gone, those before them stay, and every tier goes on
+// with the new time at once.
+func TestClockSetBack(t *testing.T) {
+	c := &clock{t: time.Unix(t0, 0)}
+	s := New("", time.Minute, c.now, nil)
+	fill(s, c, 60, 60, 20)
+	c.advance(3 * time.Hour)
+	fill(s, c, 60, 60, 20)
+	c.t = time.Unix(t0+3600, 0)
+	fill(s, c, 30, 60, 20)
+	n, newest := counts(s)
+	if n != [3]int{90, 90, 18} {
+		t.Errorf("points per tier: %v", n)
+	}
+	if want := c.t.Unix() - 60; newest != [3]int64{want, want, want - want%300} {
+		t.Errorf("newest per tier %v, want %d", newest, want)
+	}
+	for _, p := range [][]Point{s.raw, s.min1.all(), s.min5.all()} {
+		if last := p[len(p)-1].TS; last > c.t.Unix() {
+			t.Errorf("point ahead of the present kept: %d", last)
+		}
+	}
+}
+
+// TestBootWithWrongClock: the daemon starts with a clock far in the past
+// (dead battery) or a stored history far ahead of it. The history is kept,
+// hidden until the clock is right, and the present is recorded meanwhile.
+func TestBootWithWrongClock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	c := &clock{t: time.Unix(t0, 0)}
+	s := New(path, time.Minute, c.now, nil)
+	fill(s, c, 25*60, 60, 20) // raw and 1-min tier full
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	right := c.t
+	c.t = time.Unix(t0-400*24*3600, 0)
+	s = New(path, time.Minute, c.now, nil)
+	fill(s, c, 5, 60, 90)
+	if n, _ := counts(s); n != [3]int{5, 5, 1} {
+		t.Errorf("with the wrong clock: %v, want the new points only", n)
+	}
+	c.t = right.Add(5 * time.Minute) // corrected
+	fill(s, c, 5, 60, 20)
+	// the five points of the wrong time took the place of the newest five
+	if n, _ := counts(s); n[0] < 105 || n[1] < 1420 || n[2] < 300 {
+		t.Errorf("after the correction: %v, want the stored history back", n)
+	}
+
+	// the other way round: a whole tier written years ahead must not push
+	// the present out
+	c.t = right.Add(10 * 365 * 24 * time.Hour)
+	s = New("", time.Minute, c.now, nil)
+	s.path = path
+	fill(s, c, 25*60, 60, 20)
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	c.t = right
+	s = New(path, time.Minute, c.now, nil)
+	fill(s, c, 3*60, 60, 20)
+	if n, _ := counts(s); n != [3]int{120, 180, 36} {
+		t.Errorf("present after a history from the future: %v", n)
+	}
+}
+
+// TestSmallStepBack: a correction by seconds across a bucket border keeps
+// the running bucket and the order.
+func TestSmallStepBack(t *testing.T) {
+	c := &clock{t: time.Unix(t0, 0)}
+	s := New("", 10*time.Second, c.now, nil)
+	fill(s, c, 7, 10, 20) // the last one opens the second minute
+	c.advance(-15 * time.Second)
+	fill(s, c, 3, 10, 20)
+	n, _ := counts(s)
+	if n != [3]int{10, 2, 1} {
+		t.Errorf("points per tier: %v", n)
+	}
+}
+
 func TestTierCutoffsAndCapacity(t *testing.T) {
 	c := &clock{t: time.Unix(t0, 0)}
 	s := New("", 60*time.Second, c.now, nil)

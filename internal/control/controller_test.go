@@ -507,6 +507,16 @@ func TestLastCycle(t *testing.T) {
 	}
 }
 
+// The liveness time keeps the monotonic reading of the clock, so a step of
+// the wall clock changes neither the age of a cycle nor the pings.
+func TestLastCycleMonotonic(t *testing.T) {
+	h := newHarness(t, n5cfg(), func(o *Options) { o.Now = time.Now })
+	h.cycles(1)
+	if s := h.c.LastCycle().String(); !strings.Contains(s, " m=") {
+		t.Errorf("LastCycle has no monotonic reading: %s", s)
+	}
+}
+
 func TestWriteErrorFailsafe(t *testing.T) {
 	h := newHarness(t, n5cfg(), nil)
 	h.cycles(1)
@@ -1073,6 +1083,7 @@ func TestHistoryPersisted(t *testing.T) {
 	h.c.Stop()
 	// a new controller on the same file starts with the persisted points
 	h2 := newHarness(t, cfg, func(o *Options) { o.HistoryFile = path })
+	h2.clock.t = h.clock.now()
 	if got := h2.c.History(24 * time.Hour); len(got) != 65 || got[64].Temp["cpu"] != 36 {
 		t.Errorf("history after restart: %d points, last %+v", len(got), got[len(got)-1])
 	}

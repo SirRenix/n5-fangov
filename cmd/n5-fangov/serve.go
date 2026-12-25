@@ -64,6 +64,16 @@ func cmdServe(args []string) int {
 			*p = abs
 		}
 	}
+	if *dryRun {
+		given := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+		cleanup, err := dryRunDirs(rdir, sdir, given["run-dir"], given["state-dir"])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "serve: dry run: %v\n", err)
+			return exitFail
+		}
+		defer cleanup()
+	}
 	st := &serveState{cfgPath: *cfgPath, dryRun: *dryRun, rdir: *rdir, listen: *listen, sdir: *sdir}
 	defer cfgVersions.Store(nil)
 	ok := serveConfig(st)
@@ -92,6 +102,27 @@ func cmdServe(args []string) int {
 	}
 	serveWeb(st)
 	return serveRun(st)
+}
+
+// dryRunDirs keeps a dry run out of the directories of the live daemon it
+// may run next to: a run directory of its own, removed by cleanup, and no
+// state directory (history, alerts, sessions, tokens and config versions
+// in memory only). Only a directory named by its flag is used as given; the
+// environment variables are not enough, they are how the CLI finds the live
+// daemon.
+func dryRunDirs(rdir, sdir *string, runGiven, stateGiven bool) (cleanup func(), err error) {
+	if !stateGiven {
+		*sdir = ""
+	}
+	if runGiven {
+		return func() {}, nil
+	}
+	tmp, err := os.MkdirTemp("", "n5-fangov-dry-run-")
+	if err != nil {
+		return nil, err
+	}
+	*rdir = tmp
+	return func() { _ = os.RemoveAll(tmp) }, nil
 }
 
 // serveAcquireLock is acquireWriterLock; tests replace it.
@@ -127,7 +158,7 @@ type serveState struct {
 	dryRun  bool
 	rdir    string // run dir (socket, state.json, alert stamps)
 	listen  string // --listen override ("" = the file's [web].listen)
-	sdir    string // state dir flag
+	sdir    string // state dir flag; "" = memory only (dry run)
 
 	// serveConfig: config, alert chain, log file.
 	cfg      config.Config
@@ -169,7 +200,7 @@ func serveConfig(st *serveState) bool {
 	// journald adds timestamps; keep the lines bare.
 	log.SetFlags(0)
 	log.SetOutput(os.Stdout)
-	log.Printf("n5-fangov %s starting (config %s, run-dir %s, state-dir %s, dry-run %v)", version.Version, st.cfgPath, st.rdir, st.sdir, st.dryRun)
+	log.Printf("n5-fangov %s starting (config %s, run-dir %s, state-dir %s, dry-run %v)", version.Version, st.cfgPath, st.rdir, orMemory(st.sdir), st.dryRun)
 
 	// The run dir first: the start-up alerts below keep their cooldown
 	// stamps there (a restart loop must not send one notification per try).
@@ -214,7 +245,9 @@ func serveConfig(st *serveState) bool {
 	// and, time-stamped, to the rotating file. A file that cannot be opened
 	// is a warning, not a stop: the journal stays.
 	st.store = journalLogStore{}
-	if lspec := logOf(cfg); lspec.File != "" {
+	if lspec := logOf(cfg); lspec.File != "" && st.dryRun {
+		log.Printf("log file: dry run, %s left to the daemon", lspec.File)
+	} else if lspec.File != "" {
 		if lf, err := newLogFile(lspec); err != nil {
 			log.Printf("log file: %v (journal only)", err)
 		} else {
@@ -392,7 +425,7 @@ func serveWeb(st *serveState) {
 		System:      newSystemCollector(st.hw, st.dev),
 		Schedules:   sched,
 		Channels:    ctrl.Channels,
-		Health:      newHealthView(cfgPath, runDir(), st.hw, st.dev, svc, st.alertMgr),
+		Health:      newHealthView(cfgPath, rdir, st.hw, st.dev, svc, st.alertMgr),
 		Interval:    controllerInterval(ctrl),
 		Events:      st.evlog,
 		Panic:       ctrl,
@@ -453,6 +486,8 @@ func serveRun(st *serveState) int {
 	// start event (an override restored from its run file stays open).
 	_, _, panicOn := ctrl.PanicState()
 	endStaleSpans(st.evlog, st.evq, ctrl.Overrides(), panicOn)
+
+	go st.alertMgr.watchQueue(ctx, queueCheckEvery)
 
 	// Regulation loop. Run performs the SafeStop itself when it returns.
 	ctrlDone := make(chan error, 1)

@@ -45,23 +45,33 @@ type SessionStore interface {
 // the credentials in effect and their update. Update rewrites [web] user
 // and/or password_hash in the config file (comments kept) and returns the
 // credentials now in effect; "" keeps the current value.
+//
+// Rehash is Update of the hash alone, for a new form of the same password:
+// it writes only while the file still holds was (user and hash), compared
+// under the file lock. false: the file holds other credentials meanwhile,
+// nothing was written.
 type AccountStore interface {
 	Current() AuthConfig
 	Update(user, passwordHash string) (AuthConfig, error)
+	Rehash(was AuthConfig, passwordHash string) (AuthConfig, bool, error)
 }
 
 // AlertRecord is one alert that went through the ring (last 50). Error is
 // the delivery failure text when the transport reported one; absent for a
 // delivered alert. AckTS/AckBy are set once the record is acknowledged
-// (AckBy: "user:<name>", "token:<name>" or "cli").
+// (AckBy: "user:<name>", "token:<name>" or "cli"). Attempts and LastTS are
+// set once an undelivered alert was tried again: the number of tries and
+// the time of the latest, which Error belongs to.
 type AlertRecord struct {
-	ID    uint64 `json:"id"`
-	TS    int64  `json:"ts"`
-	Kind  string `json:"kind"`
-	Msg   string `json:"msg"`
-	Error string `json:"error,omitempty"`
-	AckTS int64  `json:"ack_ts,omitempty"`
-	AckBy string `json:"ack_by,omitempty"`
+	ID       uint64 `json:"id"`
+	TS       int64  `json:"ts"`
+	Kind     string `json:"kind"`
+	Msg      string `json:"msg"`
+	Error    string `json:"error,omitempty"`
+	Attempts int    `json:"attempts,omitempty"`
+	LastTS   int64  `json:"last_ts,omitempty"`
+	AckTS    int64  `json:"ack_ts,omitempty"`
+	AckBy    string `json:"ack_by,omitempty"`
 }
 
 // AlertKind describes one alert type for the panel.
@@ -83,17 +93,20 @@ type TemplateStatus struct {
 // is the full URL (the endpoint is protected); logs and the CLI show it
 // redacted (alert.RedactURL).
 type AlertStatus struct {
-	Transport     string         `json:"transport"` // configured: auto | pve | mail | webhook | log | off
-	Effective     string         `json:"effective"` // pve-notify | mail | webhook | log | off
-	MailTo        string         `json:"mail_to"`
-	WebhookURL    string         `json:"webhook_url"`
-	WebhookFormat string         `json:"webhook_format"` // json | text
-	PVEAvailable  bool           `json:"pve_available"`
-	MailAvailable bool           `json:"mail_available"`
-	Template      TemplateStatus `json:"template"`
-	Cooldown      string         `json:"cooldown"`   // Go duration text ("30m0s"), kept for older clients
-	CooldownS     int64          `json:"cooldown_s"` // the same in seconds (0 offline) for the dashboard to format
-	Kinds         []AlertKind    `json:"kinds"`
+	Transport     string `json:"transport"` // configured: auto | pve | mail | webhook | log | off
+	Effective     string `json:"effective"` // pve-notify | mail | webhook | log | off
+	MailTo        string `json:"mail_to"`
+	WebhookURL    string `json:"webhook_url"`
+	WebhookFormat string `json:"webhook_format"` // json | text
+	PVEAvailable  bool   `json:"pve_available"`
+	MailAvailable bool   `json:"mail_available"`
+	// Problem says why the daemon cannot deliver over the transport in
+	// effect although its tools are there; absent when nothing is known.
+	Problem   string         `json:"problem,omitempty"`
+	Template  TemplateStatus `json:"template"`
+	Cooldown  string         `json:"cooldown"`   // Go duration text ("30m0s"), kept for older clients
+	CooldownS int64          `json:"cooldown_s"` // the same in seconds (0 offline) for the dashboard to format
+	Kinds     []AlertKind    `json:"kinds"`
 }
 
 // AlertSettings is the [alert] section as PUT /api/alerts sets it. A nil

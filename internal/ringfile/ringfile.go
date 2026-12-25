@@ -5,7 +5,8 @@
 // The protocol is the one of the #54 fix: every write takes the flock on
 // <path>.lock, reads the file, merges it into memory and then writes (temp
 // file + rename, 0600), so no record is lost and an ID is handed out once;
-// a read notices a changed file by its mtime and size and merges it first.
+// a read notices a changed file by its identity (every write is a new
+// file), mtime and size and merges it first.
 // File holds the mechanism; the owner of the ring keeps its records, its
 // mutex and its merge rule.
 package ringfile
@@ -45,8 +46,7 @@ type File[T any] struct {
 
 	warnedIO   bool
 	warnedLock bool
-	stampMod   time.Time // mtime and size of the file as last read or written
-	stampSize  int64
+	stamp      fs.FileInfo // the file as last read or written; nil: neither yet
 }
 
 // New returns the file at path. label prefixes the log lines ("alert
@@ -81,7 +81,7 @@ func (f *File[T]) Lock() func() {
 	return unlock
 }
 
-// Read reads the file and remembers its mtime and size. ok is false for a
+// Read reads the file and remembers its identity, mtime and size. ok is false for a
 // missing or unreadable file (nothing logged) and for one that does not
 // parse (logged, ignored).
 func (f *File[T]) Read() (recs []T, ok bool) {
@@ -116,7 +116,7 @@ func (f *File[T]) ReadErr() (recs []T, found bool, err error) {
 	if err != nil {
 		return nil, false, err
 	}
-	f.stampMod, f.stampSize = st.ModTime(), st.Size()
+	f.stamp = st
 	if err := json.Unmarshal(b, &recs); err != nil {
 		f.logger.Printf("%s %s: %v (ignored)", f.label, f.path, err)
 		return nil, true, err
@@ -132,7 +132,10 @@ func (f *File[T]) Changed() bool {
 		return false
 	}
 	st, err := os.Stat(f.path)
-	return err == nil && (!st.ModTime().Equal(f.stampMod) || st.Size() != f.stampSize)
+	if err != nil {
+		return false
+	}
+	return f.stamp == nil || !os.SameFile(st, f.stamp) || !st.ModTime().Equal(f.stamp.ModTime()) || st.Size() != f.stamp.Size()
 }
 
 // Write replaces the file with recs (0600, temp file + rename). A failure
@@ -155,6 +158,6 @@ func (f *File[T]) Write(recs []T) {
 	}
 	f.warnedIO = false
 	if st, err := os.Stat(f.path); err == nil {
-		f.stampMod, f.stampSize = st.ModTime(), st.Size()
+		f.stamp = st
 	}
 }

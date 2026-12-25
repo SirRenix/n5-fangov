@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -593,8 +594,24 @@ func TestKernelGateModuleVersion(t *testing.T) {
 	if g, _ = kernelGate(root, "", "7.0.14-20-pve", tool, nil); len(g.alert) != 0 {
 		t.Fatalf("no expectation: %+v", g)
 	}
-	// unreadable version: info, no alert
-	moduleVersionOf = func(string) (string, error) { return "", errors.New("modinfo: not found") }
+	// a module modinfo cannot read: alert for a bootable kernel, info for another
+	readable := moduleVersionOf
+	moduleVersionOf = func(p string) (string, error) {
+		if strings.Contains(p, "7.0.12-1-pve") || strings.Contains(p, "6.17.4-1-pve") {
+			return "", errors.New("exit status 1")
+		}
+		return readable(p)
+	}
+	vers["7.0.14-20-pve"] = "0.2.1+sr1~rc1"
+	g, _ = kernelGate(root, "0.2.1+sr1~rc1", "7.0.14-20-pve", tool, nil)
+	if len(g.alert) != 1 || !strings.Contains(g.alert[0], "kernel 7.0.12-1-pve: fan driver module not readable (modinfo: exit status 1) - reinstall") {
+		t.Fatalf("unreadable module of a bootable kernel: %+v", g)
+	}
+	if len(g.info) != 1 || !strings.Contains(g.info[0], "6.17.4-1-pve") || !strings.Contains(g.info[0], "info only") {
+		t.Fatalf("unreadable module of another kernel: %+v", g)
+	}
+	// no modinfo on the host: info, no alert
+	moduleVersionOf = func(string) (string, error) { return "", &exec.Error{Name: "modinfo", Err: exec.ErrNotFound} }
 	if g, _ = kernelGate(root, "0.2.1+sr1~rc1", "7.0.14-20-pve", tool, nil); len(g.alert) != 0 || len(g.info) != 3 {
 		t.Fatalf("modinfo failing: %+v", g)
 	}

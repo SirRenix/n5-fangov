@@ -2,7 +2,11 @@ package control
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/SirRenix/n5-fangov/internal/events"
 )
 
 // cyclesChecked is harness.cycles with the cycle() error checked: any
@@ -123,6 +127,43 @@ func TestSlewBounds(t *testing.T) {
 	h.sensors.get("k10temp").set(36000)
 	cyclesChecked(h, 1)
 	h.expectDuty("cpu", 85)
+}
+
+// TestReloadEndsLowOverride: a reload that gives a channel a fixed stop
+// duty ends its override below MinHDDOverride, with its run file and its
+// event span; an allowed one stays.
+func TestReloadEndsLowOverride(t *testing.T) {
+	dir := t.TempDir()
+	rec := &recEvents{}
+	h := newHarness(t, n5cfg(), func(o *Options) { o.RunDir = dir; o.Events = rec })
+	h.cycles(1)
+	for ch, duty := range map[string]int{"cpu": 30, "ssd": 80} {
+		if err := h.c.SetOverride(ch, duty); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.cycles(1)
+	cfg := n5cfg()
+	cfg.Channels = testN5Channels()
+	cfg.Channels[0].Stop, cfg.Channels[1].Stop = "140", "140"
+	if err := h.c.Apply(cfg); err != nil {
+		t.Fatal(err)
+	}
+	h.cycles(1)
+	if got := h.c.Overrides(); len(got) != 1 || got["ssd"] != 80 {
+		t.Errorf("overrides after the reload: %v, want ssd 80 only", got)
+	}
+	for _, c := range h.c.Snapshot().Channels {
+		if c.Name == "cpu" && c.Mode == ModeManual {
+			t.Errorf("cpu still manual at %d", c.Duty)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "override.cpu")); !os.IsNotExist(err) {
+		t.Errorf("override.cpu still there: %v", err)
+	}
+	if e := rec.last(); e.Kind != events.OverrideEnd || e.Ch != "cpu" {
+		t.Errorf("last event %+v, want the end of the cpu override", e)
+	}
 }
 
 // TestOverrideBounds: 0 and 255 are accepted (0 on a chip-regulated

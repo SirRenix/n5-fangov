@@ -509,7 +509,8 @@ dashboard sensors, import, restore) it stores the text on disk. When it finds a 
 made by hand (at start or before its next write), it keeps its own last text as a
 version replaced by *external edit*, and the hand-edited text as the version the next
 write replaced — both can be restored. Scheduled preset switches are not versioned
-(they recur daily and would fill the ten places) unless they overwrite a hand edit;
+(they recur daily and would fill the ten places) unless they overwrite a hand edit, also
+one made while the daemon was stopped;
 presets themselves are not versioned. *Show versions* lists them newest first: number, when it was taken
 and by whom (`user:<name>`, `token:<name>`, `cli`; *by hand* or *daemon* without a
 caller), the change that replaced it (*Replaced by*: `editor`, `preset quiet`,

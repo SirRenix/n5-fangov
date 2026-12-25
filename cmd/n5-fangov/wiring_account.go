@@ -207,21 +207,38 @@ func (s *accountStore) Current() web.AuthConfig {
 // written. The mode is not touched: the web layer refuses account changes
 // while auth is "none".
 func (s *accountStore) Update(user, passwordHash string) (web.AuthConfig, error) {
+	cfg, _, err := s.update(nil, user, passwordHash)
+	return cfg, err
+}
+
+// Rehash writes passwordHash only while the file holds the credentials was.
+func (s *accountStore) Rehash(was web.AuthConfig, passwordHash string) (web.AuthConfig, bool, error) {
+	return s.update(&was, "", passwordHash)
+}
+
+// update is Update; with was it writes only while the file's user and hash
+// are was's, else it reports false and s.cur stays.
+func (s *accountStore) update(was *web.AuthConfig, user, passwordHash string) (web.AuthConfig, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if user == "" && passwordHash == "" {
-		return s.cur, nil
+		return s.cur, false, nil
 	}
 	if passwordHash != "" {
 		if _, err := config.ParsePasswordHash(passwordHash); err != nil {
-			return s.cur, fmt.Errorf("password hash: %w", err)
+			return s.cur, false, fmt.Errorf("password hash: %w", err)
 		}
 	}
 	var next web.AuthConfig
+	declined := false
 	err := editConfig(s.cfgPath, s.pin, "web", func(raw []byte) []byte {
 		next = s.cur
 		if cur, _, err := config.Parse(raw); err == nil {
 			next.User, next.PasswordHash = cur.Web.User, cur.Web.PasswordHash
+		}
+		if was != nil && (next.User != was.User || next.PasswordHash != was.PasswordHash) {
+			declined = true
+			return nil
 		}
 		if user != "" {
 			next.User = user
@@ -234,11 +251,11 @@ func (s *accountStore) Update(user, passwordHash string) (web.AuthConfig, error)
 	}, func(cfg config.Config) bool {
 		return cfg.Web.User == next.User && cfg.Web.PasswordHash == next.PasswordHash
 	})
-	if err != nil {
-		return s.cur, err
+	if err != nil || declined {
+		return s.cur, false, err
 	}
 	s.cur = next
-	return s.cur, nil
+	return s.cur, true, nil
 }
 
 // orMemory names a state file path or says that the data stays in memory.

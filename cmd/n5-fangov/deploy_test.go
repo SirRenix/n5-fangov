@@ -3,10 +3,12 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -181,6 +183,13 @@ func TestDeployUnitFile(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(deployDir, "n5-fangov-onfailure.service")); err != nil {
 		t.Errorf("OnFailure unit missing: %v", err)
+	}
+	// the driver comes from udev, not from modules-load.d: the start check
+	// must not run before udev has handled the devices of the boot
+	for _, key := range []string{"Wants", "After"} {
+		if !strings.Contains(strings.Join(unit[key], " "), "systemd-udev-settle.service") {
+			t.Errorf("%s=%v lacks systemd-udev-settle.service", key, unit[key])
+		}
 	}
 	if len(unit["Conflicts"]) != 1 || unit["Conflicts"][0] != "n5-fand.service" {
 		t.Errorf("Conflicts=%v (n5-fand must never regulate alongside)", unit["Conflicts"])
@@ -580,6 +589,87 @@ func TestOnfailureRetries(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(run, "alert.failed")); (err == nil) != tc.stamped {
 				t.Errorf("stamp present: %v, want %v", err == nil, tc.stamped)
+			}
+		})
+	}
+}
+
+// TestOnfailureStateChanges (#80, #73): every try reports the state of its
+// own moment, a unit that dies during the tries is reported as down, one
+// stopped by hand is not, and a cooldown stamp ahead of the clock counts as
+// none. states are the answers of `systemctl is-active` (the last one
+// repeats), sent the kinds of the tries, okFrom the first try that succeeds.
+func TestOnfailureStateChanges(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed (runs in the bookworm image)")
+	}
+	script, err := filepath.Abs(filepath.Join(deployDir, "n5-fangov-onfailure"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	for _, tc := range []struct {
+		name    string
+		states  string
+		okFrom  int
+		stamps  map[string]string
+		sent    string
+		want    string   // in the text of the last try
+		stamped []string // kinds with a new stamp
+	}{
+		{"dies between the tries", "active failed", 2, nil, "restart failed", "is DOWN and is NOT running", []string{"failed"}},
+		{"comes back between the tries", "failed active", 2, nil, "failed restart", "daemon running again", []string{"restart"}},
+		{"dies after the delivery", "active failed", 1, nil, "restart failed", "is DOWN and is NOT running", []string{"restart", "failed"}},
+		{"stopped by hand between the tries", "active inactive", 2, nil, "restart restart", "stopped since the restart", []string{"restart"}},
+		{"cooldown of the other kind", "active failed", 1, map[string]string{"restart": fmt.Sprint(now - 60)}, "failed", "is DOWN", []string{"failed"}},
+		{"cooldown", "active", 1, map[string]string{"restart": fmt.Sprint(now - 60)}, "", "", nil},
+		{"stamp ahead of the clock", "active", 1, map[string]string{"restart": fmt.Sprint(now + 7200)}, "restart", "daemon running again", []string{"restart"}},
+		{"broken stamp", "active", 1, map[string]string{"restart": "x09"}, "restart", "daemon running again", []string{"restart"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			states, calls, text := filepath.Join(dir, "states"), filepath.Join(dir, "calls"), filepath.Join(dir, "text")
+			run := filepath.Join(dir, "run")
+			if err := os.Mkdir(run, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			files := map[string]string{
+				states: strings.ReplaceAll(tc.states, " ", "\n") + "\n",
+				filepath.Join(dir, "systemctl"): "#!/bin/sh\n[ \"$1\" = is-active ] || exit 0\nhead -n 1 " + states + "\n" +
+					"[ $(wc -l < " + states + ") -gt 1 ] && sed -i 1d " + states + "\nexit 0\n",
+				filepath.Join(dir, "sleep"):  "#!/bin/sh\nexit 0\n",
+				filepath.Join(dir, "dkms"):   "#!/bin/sh\nexit 0\n",
+				filepath.Join(dir, "logger"): "#!/bin/sh\nexit 0\n",
+				filepath.Join(dir, "n5-fangov"): "#!/bin/sh\necho \"$2\" >> " + calls + "\nprintf '%s' \"$3\" > " + text + "\n" +
+					"[ $(wc -l < " + calls + ") -ge " + strconv.Itoa(tc.okFrom) + " ]\n",
+			}
+			for k, v := range tc.stamps {
+				files[filepath.Join(run, "alert."+k)] = v + "\n"
+			}
+			for n, body := range files {
+				if err := os.WriteFile(n, []byte(body), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command(bash, script)
+			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "N5FANGOV_RUN_DIR="+run, "N5FANGOV_BIN="+filepath.Join(dir, "n5-fangov"))
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("onfailure: %v\n%s", err, out)
+			}
+			b, _ := os.ReadFile(calls)
+			if got := strings.Join(strings.Fields(string(b)), " "); got != tc.sent {
+				t.Errorf("sent %q, want %q", got, tc.sent)
+			}
+			if b, _ := os.ReadFile(text); !strings.Contains(string(b), tc.want) {
+				t.Errorf("last text lacks %q:\n%s", tc.want, b)
+			}
+			for _, k := range []string{"restart", "failed"} {
+				b, _ := os.ReadFile(filepath.Join(run, "alert."+k))
+				v, _ := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+				if fresh := v >= now && v < now+600; fresh != slices.Contains(tc.stamped, k) {
+					t.Errorf("alert.%s = %q, stamped now: %v", k, b, fresh)
+				}
 			}
 		})
 	}

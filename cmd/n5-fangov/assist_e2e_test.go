@@ -35,19 +35,28 @@ type e2eDaemon struct {
 
 func startE2E(t *testing.T) *e2eDaemon {
 	t.Helper()
+	base := t.TempDir()
+	rdir, sdir := filepath.Join(base, "run"), filepath.Join(base, "state")
+	d := startE2EWith(t, "", "--run-dir", rdir, "--state-dir", sdir)
+	d.state, d.api = sdir, newAPI(rdir)
+	return d
+}
+
+// startE2EWith starts `serve --dry-run` with args and [log].file = logFile;
+// state and api are the caller's to set.
+func startE2EWith(t *testing.T, logFile string, args ...string) *e2eDaemon {
+	t.Helper()
 	root := hwmontest.Copy(t, hwmontest.N5Pro(t))
 	t.Setenv("N5FANGOV_SYSFS", root)
 	t.Setenv("NOTIFY_SOCKET", "")
-	base := t.TempDir()
-	rdir, sdir := filepath.Join(base, "run"), filepath.Join(base, "state")
-	cfgPath := filepath.Join(base, "config.toml")
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
 	cfg := config.Default()
 	cfg.Daemon.Profile = "n5pro"
 	cfg.Daemon.Interval = 2 * time.Second
 	cfg.Channels = config.N5ProChannels()
 	cfg.Web = config.Web{Listen: "127.0.0.1:0", Auth: "none", TLS: "off"}
 	cfg.Alert.Transport = "log"
-	cfg.Log.File = ""
+	cfg.Log.File = logFile
 	if err := os.WriteFile(cfgPath, config.Marshal(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +84,7 @@ func startE2E(t *testing.T) *e2eDaemon {
 			}
 		}
 	}()
-	d := &e2eDaemon{t: t, cfgPath: cfgPath, state: sdir, api: newAPI(rdir), exit: make(chan int, 1)}
+	d := &e2eDaemon{t: t, cfgPath: cfgPath, exit: make(chan int, 1)}
 	d.logged = func() string {
 		outMu.Lock()
 		defer outMu.Unlock()
@@ -100,7 +109,7 @@ func startE2E(t *testing.T) *e2eDaemon {
 		<-copied
 	}
 	go func() {
-		d.exit <- cmdServe([]string{"--config", cfgPath, "--dry-run", "--run-dir", rdir, "--state-dir", sdir})
+		d.exit <- cmdServe(append([]string{"--config", cfgPath, "--dry-run"}, args...))
 	}()
 	if !d.wait("READY", func() bool { return strings.Contains(d.logged(), "first cycle done, READY") }) {
 		t.FailNow()
@@ -259,4 +268,60 @@ func TestConfigVersionsEndToEnd(t *testing.T) {
 		t.Error("a stale undo wrote the file")
 	}
 	_ = d.api.do(http.MethodPost, "/api/panic", map[string]any{"action": "stop"}, nil)
+}
+
+// TestDryRunLeavesLiveDaemonAlone (#62): a dry run without directory flags
+// next to a running daemon touches neither its state directory (history,
+// alerts, config versions), its run directory (socket, state, stamps) nor
+// its log file, also when the environment names them, and removes its own
+// run directory.
+func TestDryRunLeavesLiveDaemonAlone(t *testing.T) {
+	live, tmp := t.TempDir(), t.TempDir()
+	t.Setenv("N5FANGOV_RUN_DIR", filepath.Join(live, "run"))
+	t.Setenv(stateDirEnv, filepath.Join(live, "state"))
+	t.Setenv("TMPDIR", tmp)
+	files := map[string]string{
+		"run/" + stateFileName: "{}", "run/" + socketName: "the live socket", "run/alert.config": "1",
+		"state/" + historyFileName: "[]", "state/" + alertsFileName: "[]", "state/" + eventsFileName: "[]",
+		"state/config-versions/index.json": "{}", "daemon.log": "live\n",
+	}
+	for n, body := range files {
+		p := filepath.Join(live, n)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := startE2EWith(t, filepath.Join(live, "daemon.log"))
+	own, _ := filepath.Glob(filepath.Join(tmp, "n5-fangov-dry-run-*"))
+	if len(own) != 1 {
+		t.Fatalf("own run directory: %v", own)
+	}
+	var st struct {
+		DryRun bool `json:"dry_run"`
+	}
+	if err := newAPI(own[0]).get("/api/state", &st); err != nil || !st.DryRun {
+		t.Errorf("state over the private socket: %+v, %v", st, err)
+	}
+	d.stop()
+	if left, _ := filepath.Glob(filepath.Join(tmp, "n5-fangov-dry-run-*")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+	seen := 0
+	err := filepath.WalkDir(live, func(p string, e os.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
+		}
+		seen++
+		rel, _ := filepath.Rel(live, p)
+		if b, _ := os.ReadFile(p); string(b) != files[filepath.ToSlash(rel)] {
+			t.Errorf("%s changed: %q", rel, b)
+		}
+		return nil
+	})
+	if err != nil || seen != len(files) {
+		t.Errorf("%d files in the live directories, want %d (%v)", seen, len(files), err)
+	}
 }

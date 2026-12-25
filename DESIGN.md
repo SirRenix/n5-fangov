@@ -632,7 +632,18 @@ stays 1 — a 0.6 file loads (no `assist` member) and 0.6 ignores the new member
 close when the
 first point of the next bucket arrives; the open bucket is included in `Range` with its
 running mean and is written to the file as a plain point — `Load` rebuilds it from the
-raw points that fall into it, so a restart inside a bucket continues the mean. File
+raw points that fall into it, so a restart inside a bucket continues the mean.
+
+Clock steps (#73): the tiers stay ordered by time. When a point arrives more than 300 s
+before the newest one this process pushed, the clock was set back: the points this process
+recorded later than that are dropped, their timestamps are wrong. A smaller step joins the
+open bucket. Points loaded from the file are never judged — at a boot with a dead clock
+battery the present is wrong and the file right — so `Range` hides points more than 300 s
+ahead of the present and a full tier drops the points farthest from the present, not the
+oldest. The dashboard reloads the whole span when a snapshot is more than 60 s older than
+its newest point. `LastCycle()` (watchdog) keeps the monotonic reading.
+
+File
 `<state dir>/history.json` (`{format:1, interval, raw[], min1[], min5[]}`, `interval` as a
 duration string), ~0.5 MB at 10 s; an unwritable state dir is logged once and the store
 runs in memory. `Range` returns copies. The controller's `History(since)` stays (raw tier;
@@ -647,7 +658,9 @@ file `state.json` is unchanged.
   write a single channel → `Run` returns `ErrDeviceLost` (`M2`), serve exits 1, systemd
   restarts with a fresh detection.
 - `MinHDDOverride = 60`: a manual override below 60 is refused (400) on a channel with a
-  fixed stop duty or pwm3 on the N5 Pro.
+  fixed stop duty or pwm3 on the N5 Pro. A reload that gives a channel a fixed stop duty
+  ends a lower override that is already set (`override-end`, journal line, run file
+  removed; #74).
 - `Run(ctx)` calls `Stop()` itself (also after a recovered panic, returned as an error);
   `Stop()` is idempotent, takes only the hardware mutex for the safe-state writes (never
   `c.mu`), makes a running cycle skip its writes and saves the history after the mutex is
@@ -802,7 +815,11 @@ before `Run` (read from the log, the end events through the queue so the start n
 waits on the lock; text `ended (daemon started)`), keeping an override restored from
 its run file; the queue is drained on every exit of `serve`. `serve --dry-run` holds no
 writer lock and may run next to the live daemon: its log is memory only
-(`serveEventLog`). CLI runs without the daemon write
+(`serveEventLog`), and unless `--run-dir`/`--state-dir` name one it has a run directory of
+its own (temporary, removed at the end) and no state directory (`dryRunDirs`, #62; the
+environment variables do not count, the CLI finds the live daemon by them). It never opens
+`[log] file`. The config file is the shared part: a write from its dashboard or a due
+schedule reaches it. CLI runs without the daemon write
 through the same file (onfailure `alert`, apt hook: the alert hook; `failsafe`: the stop
 marker) and read it (`n5-fangov events`, `ReadFile`: a permission error is exit 1, a
 missing file "no events"). Merge by ID like the alert ring: an unknown
@@ -841,10 +858,12 @@ backup.
   (`Store.Start`) and before the next write the daemon's last text is stored with the
   reason `external edit` (`by` empty: it was replaced by a hand edit); before a write
   the hand-edited text follows, named after that write (`by`, `reason`; also after a
-  quiet one). Both can thus be restored. Known false positives (documented, not
+  quiet one). Both can thus be restored. `Start` leaves the hash of a hand edit it found in
+  the index (`hand_edit`) until a version holds that text, because `current.toml` equals the
+  file from then on: a quiet write stores the text while the hash matches (#70). Known false positives (documented, not
   fixed): when `current.toml` could not be written (state dir full or read-only) the
   next write finds the file "changed" and stores an `external edit` of a text the daemon
-  wrote itself; a CLI that writes the file outside the daemon while it runs (`import`,
+  wrote itself (a missing `current.toml` counts as edited); a CLI that writes the file outside the daemon while it runs (`import`,
   `passwd`, `setup`) appears as `external edit` too — correct as to who wrote it, but no
   caller and no reason.
 - **Who:** a request's handler wraps only its store call (not the body read) in
@@ -921,14 +940,18 @@ func Available() (pve, mail bool)
 type Swappable struct{…}   // Set(Sink)/Get(); the controller and serve hold the Swappable, Configure swaps the inner sink
 type Ring struct{…}        // NewRing(inner, path, logger): records every alert that passed the cooldown (ring of 50,
                            // mirrored to <state dir>/alerts.json), Recent(n) newest first, Last() kind → ts;
-                           // Record{ID, TS, Kind, Msg, Error, AckTS, AckBy}: ID in arrival order, kept across
+                           // Record{ID, TS, Kind, Msg, Error, Attempts, LastTS, AckTS, AckBy}: a further failed
+                           // try of an alert (same kind, text equal but for numbers, ≤ 10 min after the last
+                           // try, not acknowledged, not a test) continues the record: Attempts, LastTS and Error
+                           // move, TS and Msg stay (#81); ID in arrival order, kept across
                            // restarts (a file without ids is numbered in file order on load);
                            // shared file: every write under flock <path>.lock reads, merges by ID
-                           // (same ID + ts/kind/msg = one record, ack kept; other content: the merging ring's own
+                           // (same ID + ts/kind/msg = one record, ack and the higher Attempts kept; other content: the merging ring's own
                            // record keeps the ID, the file's is renumbered or, older than a full ring, dropped)
-                           // and writes; reads merge when mtime/size changed (#54; the file side is
+                           // and writes; reads merge when the file, mtime or size changed (#54; the file side is
                            // internal/ringfile, shared with the event log); SetOnRecord(fn) sees
-                           // every new record (serve and the CLI mark alerts in the event log);
+                           // every new record (serve and the CLI mark alerts in the event log), not a
+                           // continued one;
                            // Ack(ids, by) (n, unknown) — an unknown id acknowledges nothing; AckUpTo(id, by) n;
                            // Open() n. Acknowledgement is display state only: no sink, cooldown or failsafe
                            // reads it; a new record is always open
@@ -942,7 +965,11 @@ severity warning, fields `type`, `hostname`, `kind`), `Mail` (`mail(1)`, recipie
 `Multi`. `auto` = pve when `/usr/share/perl5/PVE/Notify.pm` and perl exist, else mail,
 else log; `pve`/`mail` without their tool degrade in the same order; `webhook` is never
 chosen by `auto` and degrades to `log` (with the effective name `log`) only when its URL
-is empty. Delivery is bounded (30 s + wait delay). The PVE template pair exists twice —
+is empty. Delivery is bounded (30 s + wait delay). With `pve-notify` in effect the daemon asks
+`access(2)` whether it can write the queue of PVE 9.3 (`QueueWritable`, no file is created; a
+missing directory is no finding) at start and hourly, and names it in the journal (on a
+change), in `problem` of `GET /api/alerts`, on the Health page and in `check`, which asks the
+running daemon: a CLI run is outside the sandbox and cannot tell (#82). The PVE template pair exists twice —
 `deploy/pve-notification/` (installer) and `internal/alert/templates/` (daemon/CLI) — and
 `make verify-deploy` checks they are identical. **Alert texts are ASCII** (kind, title,
 message, the `Title` header): the PVE mail path delivers the body without a charset and a
@@ -1170,7 +1197,7 @@ counts as signed in, `via: "none"`):
 | `POST /api/account/password` | protected | `{current_password, new_password}` (8..128) | `{ok}`; 403 `current password wrong` (counted); 409 `auth is none` |
 | `POST /api/account/user` | protected | `{current_password, user}` | `{ok, user}`; same errors |
 | `POST /api/account/sessions/revoke` | protected | `{others:true}` | `{ok, revoked}` |
-| `GET /api/alerts` | protected | — | `AlertStatus{transport, effective, mail_to, webhook_url, webhook_format, pve_available, mail_available, template{installed,current,writable,path,reason}, cooldown, kinds[]} + {last{kind:ts}, recent[{id,ts,kind,msg,error?,ack_ts?,ack_by?}], open}`; `webhook_url` full for cookie, Basic and socket callers, redacted (`RedactURL`) for a token caller of any scope |
+| `GET /api/alerts` | protected | — | `AlertStatus{transport, effective, mail_to, webhook_url, webhook_format, pve_available, mail_available, problem?, template{installed,current,writable,path,reason}, cooldown, kinds[]} + {last{kind:ts}, recent[{id,ts,kind,msg,error?,attempts?,last_ts?,ack_ts?,ack_by?}], open}`; `webhook_url` full for cookie, Basic and socket callers, redacted (`RedactURL`) for a token caller of any scope |
 | `PUT /api/alerts` | protected | `{transport, mail_to, webhook_url?, webhook_format?}` (omitted keys keep the value **in the file** — the merge basis is the `[alert]` section read under the file lock, only the keys sent are written; a transport other than `webhook` **clears `webhook_url`** in the file and in effect, so a receiver key does not linger after the switch back — the daemon has no other `[alert]` writer, `PUT /api/config` and an import write the text they are given) | `{ok, status}` (`webhook_url` redacted for a token caller as in `GET`); 400 (invalid URL, format, mail_to; `webhook` without URL) |
 | `POST /api/alerts/test` | protected | — | `{ok, transport}`; 502 `{error, transport}` delivery failed; 409 test in progress |
 | `POST /api/alerts/template` | protected | — | `{ok, path}`; 501 no PVE; 500 with the CLI hint |
@@ -1683,6 +1710,7 @@ for every process systemd starts; a variable and not a flag, so a rolled-back ol
 starts under this unit; `serve` removes it from its environment), `ExecStopPost=/usr/bin/n5-fangov failsafe`,
 `Restart=always`, `RestartSec=5`, `StartLimitBurst=5` / `StartLimitIntervalSec=300`,
 `OnFailure=n5-fangov-onfailure.service`, `Conflicts=n5-fand.service`,
+`Wants=`/`After=systemd-udev-settle.service` (udev loads the driver by its DMI alias; #78),
 `After=systemd-modules-load.service`, `TimeoutStopSec=20`, `Nice=-5`. Directories:
 `RuntimeDirectory=n5-fangov` (0750, preserved), `LogsDirectory=n5-fangov` (0750),
 `StateDirectory=n5-fangov` (0700), `UMask=0077`. Sandbox: `NoNewPrivileges`,
@@ -1752,8 +1780,11 @@ Watchdog: the loop sends `WATCHDOG=1` every cycle; serve pings every 10 s from a
 at 30 s so two cycles fit into 60 s. `n5-fangov-onfailure` reads
 `Result/ExecMainCode/ExecMainStatus`, sleeps 8 s, polls `is-active` up to 25 s while
 `activating`; `active` → `restart` alert, still `activating` → "restart in progress" (same
-kind), else `failed`; three tries 30 s apart while `n5-fangov alert` exits 1; cooldown 30 min via
-`/run/n5-fangov/alert.<kind>`, stamped only for a delivered alert. `failsafe` (ExecStopPost) sets
+kind), else `failed`; three tries 30 s apart while `n5-fangov alert` exits 1, each with kind and
+text for the state of that moment, and one more look after a `restart` report, because systemd
+does not start the unit again while it runs (#80); cooldown 30 min via
+`/run/n5-fangov/alert.<kind>`, stamped only for the kind that was delivered; a stamp ahead of
+the clock counts as none. `failsafe` (ExecStopPost) sets
 the safe state without the writer lock when its holder is the daemon that just ended
 (`endedDaemonHoldsLock`: holder `serve` and `$MAINPID` names it, or no `$EXIT_CODE` after
 `timeout`/`watchdog`). The log file is written through a queue (`logfile.Async`, 1024 lines).

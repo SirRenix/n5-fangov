@@ -123,7 +123,7 @@ Basic auth only, never a token.
 | `GET` | `/api/profiles` | profiles with the active one; `hw_status` per profile on this machine |
 | `GET` | `/api/presets`, `/api/presets/{name}` | preset list, one preset's channel tables |
 | `GET` | `/api/schedules` | `[[schedule]]` entries, active, next and last switch, timezone (501 without a scheduler) |
-| `GET` | `/api/alerts` | transport status (`webhook_url` full for a session or Basic auth, query and userinfo redacted for a token caller), kinds with last delivery, recent alerts with `id`, `ack_ts`, `ack_by`, and `open` (alerts not acknowledged) |
+| `GET` | `/api/alerts` | transport status (`webhook_url` full for a session or Basic auth, query and userinfo redacted for a token caller), kinds with last delivery, recent alerts with `id`, `ack_ts`, `ack_by` (an undelivered one with `error` and, once tried again, `attempts` and `last_ts`), `problem` when the daemon knows that it cannot deliver, and `open` (alerts not acknowledged) |
 | `GET` | `/api/driver` | the loaded fan driver: `module`, `version`, `srcversion`, `mode`, `expected` (what the installed driver package builds), `pending` (reload needed) |
 | `GET` | `/api/health` | the checks of `n5-fangov check`, the kernel gate as `check --after-update` stored it, the driver, daemon start, last restart/failed/emergency/kernel/driver alert (computed at most every 15 s) |
 | `GET` | `/api/dashboard` | the watched sensor ids |
@@ -364,7 +364,9 @@ channel (a channel without a boost is absent, the map too when no channel has on
 averaged tiers carry the mean boost of the bucket). `minutes` is 1..10080 (7 days; default 120) and selects the
 tier: up to 2 h one point per cycle, up to 24 h one-minute means, above that
 five-minute means. `since` (unix seconds) returns only newer points; the dashboard's
-2 h view polls this way every 30 s. Points are kept across restarts in
+2 h view polls this way every 30 s. After the clock was set back the points the daemon
+recorded ahead of it are gone and new ones carry a smaller `ts`: reload the whole span when
+`ts` of `/api/state` falls behind your newest point. Points are kept across restarts in
 `/var/lib/n5-fangov/history.json`, saved every 10 minutes and at stop
 ([Overview](04-dashboard.md#overview)).
 

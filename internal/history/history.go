@@ -6,11 +6,13 @@
 package history
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -46,6 +48,11 @@ const (
 	saveMode = 0o600
 	// format is the file format version.
 	format = 1
+
+	// ahead is how far a point may lie after the present and still count
+	// as current (one 5-min bucket): Range hides later ones, and a point
+	// this much before the newest one says the clock was set back.
+	ahead = int64(Min5Bucket / time.Second)
 )
 
 // RawCapacity is the number of raw points kept for interval: RawSpan /
@@ -78,6 +85,10 @@ type Store struct {
 	rawCap int
 	min1   tier
 	min5   tier
+
+	// from and to are the first and the newest timestamp this process
+	// pushed (0: none yet), see dropAheadLocked.
+	from, to int64
 
 	// saveFailed: the unwritable state dir was logged once; later
 	// failures stay silent (the store keeps running in memory).
@@ -113,7 +124,7 @@ func (s *Store) SetInterval(interval time.Duration) {
 	defer s.mu.Unlock()
 	s.interval = interval
 	s.rawCap = RawCapacity(interval)
-	s.trimRawLocked()
+	s.raw = trimFar(s.raw, s.rawCap, s.now().Unix())
 }
 
 // RawCap returns the raw tier's capacity (tests).
@@ -124,32 +135,75 @@ func (s *Store) RawCap() int {
 }
 
 // Push records one point (called by the controller once per cycle). The
-// point's maps are copied.
+// point's maps are copied. The tiers stay ordered by time when the clock
+// is set back; the points this process recorded ahead of the corrected
+// time are dropped, points from before its start are kept (Range hides
+// them until their time comes, see dropAheadLocked).
 func (s *Store) Push(p Point) {
 	p = clonePoint(p)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.raw = append(s.raw, p)
-	s.trimRawLocked()
+	switch {
+	case s.to == 0:
+		s.from, s.to = p.TS, p.TS
+	case p.TS < s.to-ahead:
+		s.dropAheadLocked(p.TS)
+		s.from, s.to = min(s.from, p.TS), p.TS
+	default:
+		s.to = max(s.to, p.TS)
+	}
+	s.raw = trimFar(insert(s.raw, p), s.rawCap, p.TS)
 	s.min1.push(p)
 	s.min5.push(p)
 }
 
-func (s *Store) trimRawLocked() {
-	if len(s.raw) > s.rawCap {
-		drop := len(s.raw) - s.rawCap
-		s.raw = append(s.raw[:0], s.raw[drop:]...)
+// dropAheadLocked removes what this process recorded later than now: its
+// clock ran ahead and was set back, so those timestamps are wrong. A point
+// from before the start is not judged: at a boot with a dead clock battery
+// the present is wrong and the stored history right.
+func (s *Store) dropAheadLocked(now int64) {
+	lo, hi := max(s.from, now+1), s.to
+	drop := func(p Point) bool { return p.TS >= lo && p.TS <= hi }
+	s.min1.closeOpen(now)
+	s.min5.closeOpen(now)
+	s.raw = slices.DeleteFunc(s.raw, drop)
+	s.min1.pts = slices.DeleteFunc(s.min1.pts, drop)
+	s.min5.pts = slices.DeleteFunc(s.min5.pts, drop)
+}
+
+// insert puts p into pts at its place by time (after an equal one).
+func insert(pts []Point, p Point) []Point {
+	i := len(pts)
+	for i > 0 && pts[i-1].TS > p.TS {
+		i--
 	}
+	return slices.Insert(pts, i, p)
+}
+
+// trimFar cuts pts (oldest first) to capacity, dropping the points
+// farthest from now: normally the oldest, after a clock step back the ones
+// far ahead, so they never push the present out.
+func trimFar(pts []Point, capacity int, now int64) []Point {
+	lo, hi := 0, len(pts)
+	for hi-lo > capacity {
+		if now-pts[lo].TS >= pts[hi-1].TS-now {
+			lo++
+		} else {
+			hi--
+		}
+	}
+	return append(pts[:0], pts[lo:hi]...)
 }
 
 // Range returns the points of the last span (tier by span: ≤ RawSpan raw,
 // ≤ Min1Span 1-min means, else 5-min means) with ts > since, oldest
 // first, as copies. The open bucket of an averaged tier is included with
-// its running mean.
+// its running mean; points ahead of the present (a clock set back) are not.
 func (s *Store) Range(span time.Duration, since int64) []Point {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cut := s.now().Add(-span).Unix()
+	now := s.now()
+	cut := now.Add(-span).Unix()
 	var src []Point
 	switch {
 	case span <= RawSpan:
@@ -161,7 +215,7 @@ func (s *Store) Range(span time.Duration, since int64) []Point {
 	}
 	out := make([]Point, 0, len(src))
 	for _, p := range src {
-		if p.TS >= cut && p.TS > since {
+		if p.TS >= cut && p.TS > since && p.TS <= now.Unix()+ahead {
 			out = append(out, clonePoint(p))
 		}
 	}
@@ -238,15 +292,14 @@ func (s *Store) Load() {
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.raw = keepSince(f.Raw, now.Add(-RawSpan).Unix())
-	s.trimRawLocked()
+	s.raw = trimFar(keepSince(f.Raw, now.Add(-RawSpan).Unix()), s.rawCap, now.Unix())
 	s.min1.load(f.Min1, now, s.raw)
 	s.min5.load(f.Min5, now, s.raw)
 	s.logf("history: loaded %s (%d raw, %d 1-min, %d 5-min points kept)", s.path, len(s.raw), len(s.min1.pts), len(s.min5.pts))
 }
 
-// keepSince returns the points with ts >= cut in their order (the file is
-// written oldest first; an unordered file is tolerated).
+// keepSince returns the points with ts >= cut, oldest first (a file of an
+// older version may be out of order after a clock step).
 func keepSince(pts []Point, cut int64) []Point {
 	out := make([]Point, 0, len(pts))
 	for _, p := range pts {
@@ -254,6 +307,7 @@ func keepSince(pts []Point, cut int64) []Point {
 			out = append(out, normalise(p))
 		}
 	}
+	slices.SortStableFunc(out, func(a, b Point) int { return cmp.Compare(a.TS, b.TS) })
 	return out
 }
 
@@ -395,41 +449,37 @@ func (t *tier) bucketStart(ts int64) int64 {
 	return ts - ((ts%t.bucket)+t.bucket)%t.bucket
 }
 
-// push folds p into the open bucket, closing it first when p starts a
-// later one. A point before the open bucket (clock step) joins the open
-// bucket; a point in the bucket of the last closed point (restart within
-// a bucket) reopens that point with the weight of one raw point.
+// push folds p into the open bucket, closing it first when p starts
+// another one. A point at most one bucket before the open one (a small
+// clock correction) joins it. A point in the bucket of a closed point
+// (restart within a bucket) reopens that point with the weight of one raw
+// point.
 func (t *tier) push(p Point) {
 	start := t.bucketStart(p.TS)
 	if t.open != nil {
-		if start > t.open.start {
-			t.closeOpen()
-		} else {
+		if start <= t.open.start && start >= t.open.start-t.bucket {
 			t.open.add(p)
 			return
 		}
+		t.closeOpen(p.TS)
 	}
-	if n := len(t.pts); n > 0 && start <= t.pts[n-1].TS {
-		last := t.pts[n-1]
-		t.pts = t.pts[:n-1]
-		t.open = newAcc(last.TS)
-		t.open.add(last)
-	} else {
-		t.open = newAcc(start)
+	t.open = newAcc(start)
+	i, found := slices.BinarySearchFunc(t.pts, start, func(q Point, ts int64) int { return cmp.Compare(q.TS, ts) })
+	if found {
+		t.open.add(t.pts[i])
+		t.pts = slices.Delete(t.pts, i, i+1)
 	}
 	t.open.add(p)
 }
 
-func (t *tier) closeOpen() {
+// closeOpen files the open bucket among the closed ones; now is the
+// present for the capacity (trimFar).
+func (t *tier) closeOpen(now int64) {
 	if t.open == nil {
 		return
 	}
-	t.pts = append(t.pts, t.open.point())
+	t.pts = trimFar(insert(t.pts, t.open.point()), t.capacity, now)
 	t.open = nil
-	if len(t.pts) > t.capacity {
-		drop := len(t.pts) - t.capacity
-		t.pts = append(t.pts[:0], t.pts[drop:]...)
-	}
 }
 
 // all returns the closed buckets plus the open one (running mean).
@@ -437,9 +487,7 @@ func (t *tier) all() []Point {
 	if t.open == nil {
 		return t.pts
 	}
-	out := make([]Point, 0, len(t.pts)+1)
-	out = append(out, t.pts...)
-	return append(out, t.open.point())
+	return insert(slices.Clone(t.pts), t.open.point())
 }
 
 // load replaces the tier with the file's points (older than span dropped,
@@ -447,11 +495,7 @@ func (t *tier) all() []Point {
 // fall into it, so a restart inside a bucket continues its mean exactly.
 func (t *tier) load(pts []Point, now time.Time, raw []Point) {
 	t.open = nil
-	t.pts = keepSince(pts, now.Add(-t.span).Unix())
-	if len(t.pts) > t.capacity {
-		drop := len(t.pts) - t.capacity
-		t.pts = append(t.pts[:0], t.pts[drop:]...)
-	}
+	t.pts = trimFar(keepSince(pts, now.Add(-t.span).Unix()), t.capacity, now.Unix())
 	n := len(t.pts)
 	if n == 0 {
 		return

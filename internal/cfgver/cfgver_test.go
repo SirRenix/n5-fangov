@@ -291,3 +291,50 @@ func TestSections(t *testing.T) {
 		t.Errorf("added table: %q", got)
 	}
 }
+
+// TestHandEditBeforeStart: a hand edit made while the daemon was down is
+// known after Start, yet no version holds it. The scheduler's quiet write
+// stores it, once, also after a second restart; so does a first start on a
+// file the daemon never wrote.
+func TestHandEditBeforeStart(t *testing.T) {
+	s, path, _ := setup(t)
+	_ = os.WriteFile(path, []byte("own\n"), 0o600)
+	s.Start(path)
+	if id := write(t, s, path, "t1\n", "schedule", "preset quiet (schedule)", true); id != 1 {
+		t.Errorf("first start: quiet write over the admin's file gave id %d, want 1", id)
+	}
+	_ = os.WriteFile(path, []byte("h\n"), 0o600) // by hand, daemon stopped
+	s.Start(path)
+	s.Start(path)
+	if id := write(t, s, path, "t2\n", "schedule", "preset cool (schedule)", true); id != 3 {
+		t.Errorf("quiet write over the hand edit gave id %d, want 3", id)
+	}
+	if id := write(t, s, path, "t3\n", "schedule", "preset quiet (schedule)", true); id != 0 {
+		t.Errorf("the next quiet write stored %d", id)
+	}
+	want := "own|schedule|preset quiet (schedule),t1||external edit,h|schedule|preset cool (schedule)"
+	if got := strings.Join(chain(t, s), ","); got != want {
+		t.Errorf("chain\n got %s\nwant %s", got, want)
+	}
+}
+
+// TestStartFailureKeepsKnown: when Start cannot save the index, the text
+// the daemon last wrote stays the known one and the hand edit is found
+// again at the next start.
+func TestStartFailureKeepsKnown(t *testing.T) {
+	s, path, _ := setup(t)
+	_ = os.WriteFile(path, []byte("t0\n"), 0o600)
+	s.Start(path)
+	write(t, s, path, "t1\n", "cli", "editor", false)
+	_ = os.WriteFile(path, []byte("h\n"), 0o600)
+	good := s.writeIndex
+	s.writeIndex = func(string, []byte, os.FileMode) error { return errors.New("disk full") }
+	s.Start(path)
+	s.writeIndex = good
+	s.Start(path)
+	write(t, s, path, "t2\n", "schedule", "preset cool (schedule)", true)
+	want := "t0|cli|editor,t1||external edit,h|schedule|preset cool (schedule)"
+	if got := strings.Join(chain(t, s), ","); got != want {
+		t.Errorf("chain\n got %s\nwant %s", got, want)
+	}
+}

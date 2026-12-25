@@ -86,8 +86,11 @@ func (s *Server) verifyCurrent(w http.ResponseWriter, r *http.Request, current s
 // other session out (the caller's cookie survives; a basic caller has none).
 // The store moves to the new credential epoch first, so the kept session
 // is still loaded after the next restart; the kept session's User
-// follows a rename.
+// follows a rename. upgradeMu keeps the upgrade of a legacy hash out
+// between the write and the swap.
 func (s *Server) applyAccount(w http.ResponseWriter, r *http.Request, what, user, hash string) bool {
+	s.upgradeMu.Lock()
+	defer s.upgradeMu.Unlock()
 	var cfg AuthConfig
 	_, err := s.asCaller(r, func() (err error) { cfg, err = s.deps.Account.Update(user, hash); return err })
 	if err != nil {
