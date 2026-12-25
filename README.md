@@ -72,7 +72,7 @@ and is built into n5-fangov. Your box: `n5-fangov identify`.
 
 | Platform | Hardware status | Software |
 |---|---|---|
-| Minisforum N5 Pro, board F8NAA, BIOS 1.05, EC 0.14 — Proxmox VE 9.3 on Debian 13, kernel 7.0.14-pve, driver package `minisforum-n5-it5571-dkms` | `experimental` (TESTSPEC run pending) | release gates up to 0.7.0 passed on this machine: channel mapping, stop behaviour, continuous operation, cold boot |
+| Minisforum N5 Pro, board F8NAA, BIOS 1.05, EC 0.14 — Proxmox VE 9.3 on Debian 13, kernel 7.0.14-pve, driver package `minisforum-n5-it5571-dkms` | `experimental` (TESTSPEC run pending) | release gates up to 0.7.1 passed on this machine: channel mapping, stop behaviour, continuous operation, cold boot |
 | Minisforum N5, board F8NAA | `validated` by the driver author, not by this project | untested |
 | Minisforum N5 Air / N5 Pro, board F8NAB | `experimental`, read-only | untested |
 | Debian/Ubuntu with NCT67xx (`nct6775`) or IT87xx (`it87`) | `unknown` (profiles from documentation) | untested — please report |

@@ -79,7 +79,7 @@ internal/history/    tiered history store (raw 2 h, 1-min 24 h, 5-min 7 d), JSON
 internal/schedule/   [[schedule]] evaluation: active entry for a time, next switch
 internal/alert/      alert sinks (PVE::Notify, mail, webhook, log, off), Swappable, Ring (history), PVE templates
 internal/events/     event log behind the chart markers: Log (ring in events.json), Queue (non-blocking writer)
-internal/ringfile/   the shared-file mechanism of alerts.json and events.json: flock, read, merge, write, refresh by mtime/size
+internal/ringfile/   the shared-file mechanism of alerts.json and events.json: flock, read, merge, write, refresh by file identity/mtime/size
 internal/ipc/        unix socket listener/client for the CLI (same mux as web, no auth)
 internal/logfile/    rotating log file (O_NOFOLLOW, size rotation, Lines/Export/Clear)
 internal/tlscert/    certificates: EnsureAuto, Store (hot swap), ValidatePair, ServerConfig, Info
@@ -829,7 +829,7 @@ content keeps memory's and renumbers the file's.
 
 `internal/ringfile` is the file half of both rings (`File[T]`): `Lock()` (flock on
 `<path>.lock`, 2 s, a failure logged once and the write goes ahead), `Read()` (stat and
-read on one handle, stamp mtime/size, unparsable = logged and ignored; every failure is
+read on one handle, stamp file identity/mtime/size, unparsable = logged and ignored; every failure is
 "nothing read"), `ReadErr()` (the same, but an open, read or parse error is returned and
 a missing file is `found = false`; for the read-only CLI), `Changed()`,
 `Write()` (0600 temp + rename, failure logged once). The owner keeps its records, mutex
