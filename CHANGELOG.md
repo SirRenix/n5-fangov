@@ -12,7 +12,7 @@ drove the 0.3.1 work is `docs/AUDIT.md` (code) and `docs/DESIGN-AUDIT.md`
 (dashboard); the reviews of the 0.4.0 redesign are referenced as `C01`… (code) and
 `D01`… (design), the findings of its release gate as `G1`…`G12`, in the 0.4.0 section.
 
-## [0.7.2] — 2026-12-25
+## [0.7.2] — 2026-12-26
 
 Bug fixes; no new functions. **Update if you use preset schedules and edit the config by
 hand**: a scheduled switch could overwrite an edit made while the daemon was stopped without
