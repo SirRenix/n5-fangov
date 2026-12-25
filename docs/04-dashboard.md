@@ -34,10 +34,11 @@ mode; yellow `reload pending: <version>` while the loaded module is not the buil
 installed driver package expects, and yellow while the driver cannot write; it leads to
 Health), `live`/`paused` (paused
 while the tab is hidden; red after two failed polls), the user and *Sign in* / *Sign
-out*. Narrow windows drop uptime and version (below 1000 px), then the chip text
-(900 px), then everything but title, status, live dot and user button (700 px).
+out*. Narrow windows drop uptime and version (below 1000 px), then the certificate text
+(900 px), then every label but the title, the status and the user (700 px); the driver chip then shows
+only while it is yellow.
 
-![Header: status chip, uptime, version, live, user, Sign out](screenshots/04-header.png)
+![Header: Full cooling, status chip, uptime, version, driver chip, live, user, Sign out](screenshots/04-header.png)
 ![Header with the certificate warning chip](screenshots/27-header-cert-warning.png)
 
 Below the header two banners can appear: *Connection to the daemon lost — retrying*
@@ -70,6 +71,8 @@ More (About).
 
 Precedence: [Configuration: which rule wins](06-configuration.md#which-rule-wins). From
 the shell: `n5-fangov panic`; from Home Assistant: [API: Full cooling](12-api.md#full-cooling).
+
+![Full cooling running: red header with the time left, +10 min and Stop, the tiles in mode PANIC](screenshots/32-full-cooling.png)
 
 ## Overview
 
@@ -161,6 +164,8 @@ Signed in. The answer to "is everything in order?" in one place:
 
 The page reloads every minute while it is open.
 
+![Health page: checks, kernel gate, driver and daemon, recent events](screenshots/29-health.png)
+
 ## System
 
 The hardware inventory: host (hostname, OS, kernel, uptime, load), machine (vendor,
@@ -244,6 +249,8 @@ takes it on the next cycle (the switch shows the client's state until the snapsh
 agrees). Sources and values are edited in the file, there is no editor here. The same
 from the shell: `n5-fangov assist hdd on|off`.
 
+![Fans, hdd channel with assist on: value line now +45, the source and its threshold](screenshots/30-fans-assist.png)
+
 ![Fans, Manual override switched on for the HDD channel: held duty, slider at the minimum 60](screenshots/10-fans-manual-switch.png)
 
 ### Preview
@@ -283,6 +290,8 @@ Check a change against the recorded history before you apply it. Nothing is appl
   *measured, not predicted*.
 
 The rules and limits: [API: Preview](12-api.md#preview). From the shell: `n5-fangov preview`.
+
+![Preview of the hdd channel over 24 h, recorded vs. assist on: both duty lines, the boost, the table](screenshots/31-preview.png)
 
 ### Apply, Revert, validation
 
@@ -536,6 +545,8 @@ The list and the restore need the `admin` scope (a session has it). The module b
 the card (`cv.js`) is loaded on the first use. A restore appears as a *restore* marker
 (group Operation) in the charts. The same from the shell: `n5-fangov config versions |
 diff ID | restore ID` ([CLI](05-cli.md#config)).
+![Config versions: one version, its diff against the current file](screenshots/33-config-versions.png)
+
 ### Danger zone
 
 *Clear log* (truncates the current log file; disabled with the journal as source),

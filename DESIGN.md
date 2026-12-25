@@ -1302,7 +1302,8 @@ Every channel of the mock state carries `ceiling` (cpu 100, ssd 85, hdd 65) and
   `go('settings', 'st-cert')`), the **driver chip** `#h-drv` (`drvState`, signed in only,
   from `GET /api/driver` every minute: `drv <version>`; class `warn` and text
   `reload pending: <version>` while `pending`, `warn` also while `mode` is not
-  `write-enabled`; tooltip module, srcversion, mode, expected; click → `go('health')`),
+  `write-enabled`; tooltip module, srcversion, mode, expected; click → `go('health')`; below
+  700 px only with class `warn`),
   live indicator (`paused` while `document.hidden`, `err`
   after two failed polls), user name, *Sign in* / *Sign out* (icon + text; hidden with
   `auth = "none"`). Below 1000 px uptime and version hide, below 900 px the chip is

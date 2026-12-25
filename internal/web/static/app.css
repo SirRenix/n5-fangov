@@ -110,12 +110,13 @@ main{padding:var(--sp-5);max-width:var(--content-max);margin:0 auto;width:100%}
 
 /* page header */
 .ph{position:sticky;top:0;z-index:var(--z-header);display:flex;align-items:center;gap:var(--sp-2) var(--sp-4);padding:var(--sp-25) var(--sp-5);background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(6px);border-bottom:var(--bw) solid var(--line);min-height:52px}
-.ph-l{display:flex;align-items:center;gap:var(--sp-3);min-width:0}
+/* the profile title takes what the right side leaves: the right side wraps only when it does not fit beside the title */
+.ph-l{display:flex;align-items:center;gap:var(--sp-3);flex:1 0 auto}
 .ph .title{margin:0;font-size:var(--fs-20);font-weight:var(--fw-semibold);letter-spacing:var(--ls-display);white-space:nowrap}
 .ph-r{margin-left:auto;display:flex;align-items:center;gap:var(--sp-25);flex-wrap:wrap;justify-content:flex-end}
 .ph .user{display:inline-flex;align-items:center;gap:var(--sp-1);font-weight:var(--fw-semibold);color:var(--fg)}
 .ph-r .ver .badge.beta{margin-left:var(--sp-1)}
-.prof{color:var(--fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40vw}
+.prof{flex:1 1 0;width:0;color:var(--fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40vw}
 .meta{color:var(--fg2);font-size:var(--fs-12);white-space:nowrap}
 .badge{font-size:var(--fs-11);font-weight:var(--fw-semibold);padding:var(--sp-05) var(--sp-2);border-radius:var(--r-pill);border:var(--bw) solid;white-space:nowrap}
 .chip{display:inline-flex;align-items:center;gap:var(--sp-15);font-size:var(--fs-12);font-weight:var(--fw-semibold);padding:3px var(--sp-25);border-radius:var(--r-pill);background:var(--bg3);border:var(--bw) solid var(--line2);white-space:nowrap}
@@ -506,7 +507,7 @@ details.gloss p{margin:var(--sp-15) 0 0}
 @media (max-width:699.98px){
   .shell,.shell.rail{grid-template-columns:minmax(0,1fr)}
   .nav{display:none}
-  .mx{display:none!important}
+  .mx,.chip.drv:not(.warn){display:none!important}
   .ph{padding:var(--sp-2) var(--sp-3);min-height:48px}
   .ph .title{font-size:var(--fs-18)}
   main{padding:var(--page-pad-xs);padding-bottom:calc(var(--bottom-h) + var(--sp-3))}
@@ -552,7 +553,7 @@ details.gloss p{margin:var(--sp-15) 0 0}
 /* alerts page + settings sub-grids */
 .grid2{display:grid;grid-template-columns:1fr;gap:var(--gap);margin-bottom:var(--gap)}
 @media (min-width:900px){.grid2{grid-template-columns:1fr 1fr}}
-.grid2.tight{margin-bottom:0}
+.grid2.tight{margin-bottom:0}#p-health>.card:first-child{margin-bottom:var(--gap)}
 .al{display:grid;gap:var(--sp-25);align-content:start}
 .al .kv{margin:0}
 .al .inline label{flex-wrap:nowrap}

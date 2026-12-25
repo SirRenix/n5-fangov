@@ -14,8 +14,12 @@ in-tree driver knows.
 - Alerts through Proxmox notifications, `mail(1)`, a webhook (ntfy, Gotify, Home
   Assistant) or the journal.
 - Dashboard with curve editor, manual override, presets, schedules by time of day,
-  history over 2 h / 24 h / 7 d and CSV export. HTTPS and login on the LAN, plain and
-  open on loopback.
+  history over 2 h / 24 h / 7 d with event markers and CSV export. HTTPS and login on the
+  LAN, plain and open on loopback.
+- Try a change first: the preview computes it against the recorded history; the last ten
+  versions of the config are kept, with diff and undo.
+- Assist raises a fan when another part gets hot; *Full cooling* runs everything at
+  maximum for ten minutes.
 - API tokens with scopes for scripts and Home Assistant; OpenAPI at `/api/openapi.json`.
 - Runs sandboxed under systemd with watchdog and failsafe on exit. One dependency, no
   frontend framework.
@@ -68,7 +72,7 @@ and is built into n5-fangov. Your box: `n5-fangov identify`.
 
 | Platform | Hardware status | Software |
 |---|---|---|
-| Minisforum N5 Pro, board F8NAA, BIOS 1.05, EC 0.14 — Proxmox VE 9.2 on Debian 13, kernel 7.0.14-pve, driver package `minisforum-n5-it5571-dkms` | `experimental` (TESTSPEC run pending) | 0.4.x release gates passed on this machine: channel mapping, stop behaviour, multi-hour runs, reboot |
+| Minisforum N5 Pro, board F8NAA, BIOS 1.05, EC 0.14 — Proxmox VE 9.3 on Debian 13, kernel 7.0.14-pve, driver package `minisforum-n5-it5571-dkms` | `experimental` (TESTSPEC run pending) | release gates up to 0.7.0-rc3 passed on this machine: channel mapping, stop behaviour, continuous operation, cold boot |
 | Minisforum N5, board F8NAA | `validated` by the driver author, not by this project | untested |
 | Minisforum N5 Air / N5 Pro, board F8NAB | `experimental`, read-only | untested |
 | Debian/Ubuntu with NCT67xx (`nct6775`) or IT87xx (`it87`) | `unknown` (profiles from documentation) | untested — please report |
