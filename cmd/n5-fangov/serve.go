@@ -345,6 +345,10 @@ func serveWeb(st *serveState) {
 	// (dashboard certificate panel, `n5-fangov cert` via the socket).
 	hosts := tlsHosts(wspec)
 	tlsMgr := newTLSManager(cfgPath, wspec, hosts)
+	if st.dryRun {
+		// its own certificate: another --listen would replace the live one
+		tlsMgr.autoDir = filepath.Join(rdir, setupTLSDir)
+	}
 	useTLS := false
 	if addr == "" {
 		tlsMgr.mode = "off" // no TCP listener: nothing to certify, /api/tls says so
@@ -532,7 +536,7 @@ func serveRun(st *serveState) int {
 			notifyReady()
 			// Preset schedules: one evaluation now (applies the active
 			// entry), then every schedulerTick.
-			if st.sched != nil {
+			if st.sched != nil && !st.dryRun { // it writes the live config file
 				st.sched.Run(ctx)
 			}
 		}

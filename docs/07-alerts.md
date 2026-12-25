@@ -255,7 +255,7 @@ What is recorded (`by` names the cause: `user:<name>`, `token:<name>`, `schedule
 | `override` / `override-end` | manual duty set; back to the curve (a clear without an override records nothing), also when a reload gives the channel a fixed stop duty and the override is below 60 |
 | `assist` | the assist switch of a channel, on or off |
 | `reload` | a config applied from the editor (`PUT /api/config`, also `n5-fangov import`) or a dashboard import; a preset apply is a `preset`, not a `reload` |
-| `alert` | every alert that went out (failed deliveries say *not delivered*), and the first one per kind and cooldown window that the cooldown **suppressed** (*suppressed by the cooldown*) |
+| `alert` | every alert that went out (failed deliveries say *not delivered*, once for the tries of one alert), and the first one per kind and cooldown window that the cooldown **suppressed** (*suppressed by the cooldown*) |
 | `critical` / `critical-end` | a channel reached its critical temperature; the first good reading below it ends it (a failed read does not) |
 | `ceiling` / `ceiling-end` | a channel entered the ceiling state; it left it (3 °C below) or a reload changed its sensor |
 | `failsafe` / `failsafe-end` | the write-error failsafe started; writes work again. The stop failsafe of `ExecStopPost` opens one too (*safe state after daemon end (…)*) |

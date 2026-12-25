@@ -154,12 +154,22 @@ func TestDeployUnitFile(t *testing.T) {
 		t.Errorf("RestrictAddressFamilies=%s", fam)
 	}
 	// the Exec lines name registered subcommands
+	pre := svc["ExecStartPre"]
+	// the driver comes from udev, not from modules-load.d: the start check
+	// must not run before udev has handled the devices of the boot; the wait
+	// is bounded and cannot fail the start
+	if len(pre) != 2 || pre[0] != "+-/usr/bin/udevadm settle --timeout=10" {
+		t.Fatalf("ExecStartPre=%q", pre)
+	}
 	for key, want := range map[string]string{
 		"ExecStartPre": "check --quiet",
 		"ExecStart":    "serve",
 		"ExecStopPost": "failsafe",
 	} {
-		v := one(key)
+		v := pre[1]
+		if key != "ExecStartPre" {
+			v = one(key)
+		}
 		if !strings.HasPrefix(v, "/usr/bin/n5-fangov ") || strings.TrimPrefix(v, "/usr/bin/n5-fangov ") != want {
 			t.Errorf("%s=%q, want /usr/bin/n5-fangov %s", key, v, want)
 		}
@@ -183,13 +193,6 @@ func TestDeployUnitFile(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(deployDir, "n5-fangov-onfailure.service")); err != nil {
 		t.Errorf("OnFailure unit missing: %v", err)
-	}
-	// the driver comes from udev, not from modules-load.d: the start check
-	// must not run before udev has handled the devices of the boot
-	for _, key := range []string{"Wants", "After"} {
-		if !strings.Contains(strings.Join(unit[key], " "), "systemd-udev-settle.service") {
-			t.Errorf("%s=%v lacks systemd-udev-settle.service", key, unit[key])
-		}
 	}
 	if len(unit["Conflicts"]) != 1 || unit["Conflicts"][0] != "n5-fand.service" {
 		t.Errorf("Conflicts=%v (n5-fand must never regulate alongside)", unit["Conflicts"])
@@ -491,6 +494,7 @@ func TestOnfailureCause(t *testing.T) {
 	}
 	const okPre = `{ path=/usr/bin/n5-fangov ; argv[]=/usr/bin/n5-fangov check --quiet ; ignore_errors=no ; start_time=[Sat 2026-10-17 12:32:40 CEST] ; stop_time=[Sat 2026-10-17 12:32:40 CEST] ; pid=18500 ; code=exited ; status=0 }`
 	const badPre = `{ path=/usr/bin/n5-fangov ; argv[]=/usr/bin/n5-fangov check --quiet ; ignore_errors=no ; start_time=[Sat 2026-10-17 12:32:40 CEST] ; stop_time=[Sat 2026-10-17 12:32:40 CEST] ; pid=18500 ; code=exited ; status=1 }`
+	const badSettle = `{ path=/usr/bin/udevadm ; argv[]=/usr/bin/udevadm settle --timeout=10 ; ignore_errors=yes ; start_time=[Sat 2026-10-17 12:32:30 CEST] ; stop_time=[Sat 2026-10-17 12:32:40 CEST] ; pid=18499 ; code=exited ; status=1 }`
 	const okPost = `{ path=/usr/bin/n5-fangov ; argv[]=/usr/bin/n5-fangov failsafe ; ignore_errors=no ; start_time=[Sat 2026-10-17 12:32:41 CEST] ; stop_time=[Sat 2026-10-17 12:32:41 CEST] ; pid=18501 ; code=exited ; status=0 }`
 	for _, tc := range []struct {
 		name                   string
@@ -500,6 +504,8 @@ func TestOnfailureCause(t *testing.T) {
 	}{
 		{"check failed", "exit-code", "0", "0", badPre, "[failed] start check failed: ExecStartPre /usr/bin/n5-fangov check --quiet (exited with code 1); the daemon was not started"},
 		{"check killed", "exit-code", "0", "0", strings.Replace(badPre, "code=exited ; status=1", "code=killed ; status=9/KILL", 1), "[failed] start check failed: ExecStartPre /usr/bin/n5-fangov check --quiet (killed by signal 9/KILL)"},
+		{"check failed after an ignored settle", "exit-code", "0", "0", badSettle + "\n" + badPre, "[failed] start check failed: ExecStartPre /usr/bin/n5-fangov check --quiet (exited with code 1)"},
+		{"main exit after an ignored settle", "exit-code", "1", "3", badSettle + "\n" + okPre, "[failed] process exited with code 3"},
 		{"main exit", "exit-code", "1", "3", okPre, "[failed] process exited with code 3"},
 		{"signal", "signal", "2", "9", okPre, "[failed] process ended by signal (status 9"},
 	} {

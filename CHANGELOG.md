@@ -27,8 +27,8 @@ format are unchanged.
   was the next write, the edited text was gone. It is now kept as a config version.
 - **A login could undo a password change (BACKLOG #71).** Only with a password hash in the
   old format (before 0.2): when the password was changed on the command line at the moment of
-  a login, the login's upgrade of the hash wrote the old password back. It now writes only
-  while the file still holds the hash it verified.
+  a login, the login's upgrade of the hash wrote the old password back. It now looks at the
+  file once more right before it writes, and leaves a changed one alone.
 - **Clock set back (BACKLOG #73).** After a step back the charts stood still until the old
   time was reached again, or lost the present; the watchdog and the 30-minute cooldown of the
   failure script were computed with the wrong time. The history now stays in order and drops
@@ -39,8 +39,8 @@ format are unchanged.
 - **Kernel check passed an unreadable module (BACKLOG #75).** A driver module that `modinfo`
   cannot read counted as present. For a bootable kernel it is now reported like a missing one.
 - **Start before the driver (BACKLOG #78).** The unit was ordered after
-  `modules-load.d`, which no longer loads the driver; it now waits for udev, which does. Until
-  now the first start could fail and be repeated 5 s later.
+  `modules-load.d`, which no longer loads the driver; it now waits for udev, which does, for at most
+  10 s (`udevadm settle`). Until now the first start could fail and be repeated 5 s later.
 - **Failure alert with an outdated state (BACKLOG #80).** The failure script decided once
   whether the daemon was back and repeated that text for up to three tries. Each try now
   reports the state of its moment, and a daemon that dies again meanwhile is reported as down.
@@ -54,8 +54,10 @@ format are unchanged.
   status` now do (`problem` in `GET /api/alerts`).
 - **`serve --dry-run` next to the daemon (BACKLOG #62).** It wrote into the state and run
   directories of the running daemon: the chart history could be overwritten and the socket
-  taken over. It now keeps everything in memory and in a temporary run directory, unless
-  `--run-dir` or `--state-dir` name one, and does not open the log file.
+  taken over. It now keeps its state in memory and in a temporary run directory, unless
+  `--run-dir` or `--state-dir` name one, does not open the log file, does not switch presets
+  by schedule (that rewrote the live config at every start) and has a certificate of its own.
+- The `temp` alert names the channel that is critical, not only the temperatures of all.
 
 ## [0.7.1] — 2026-12-25
 

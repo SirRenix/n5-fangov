@@ -48,7 +48,7 @@ type SessionStore interface {
 //
 // Rehash is Update of the hash alone, for a new form of the same password:
 // it writes only while the file still holds was (user and hash), compared
-// under the file lock. false: the file holds other credentials meanwhile,
+// in the same read-modify-write. false: the file holds other credentials meanwhile,
 // nothing was written.
 type AccountStore interface {
 	Current() AuthConfig

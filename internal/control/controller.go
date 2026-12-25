@@ -899,7 +899,7 @@ func (c *Controller) readSensors(cs *cycleState) {
 func (c *Controller) computeTargets(cs *cycleState) {
 	chans, ovr := cs.chans, cs.ovr
 	crit := false
-	var critParts []string
+	var critNames, critParts []string
 	now := c.opts.Now()
 	for _, ch := range chans {
 		if !ch.tempOK {
@@ -929,11 +929,14 @@ func (c *Controller) computeTargets(cs *cycleState) {
 			ch.critOn = false
 			c.event(events.CriticalEnd, ch.cfg.Name, fmt.Sprintf("%s below critical (%s)", ch.cfg.Name, fmtTemp(ch.temp)))
 		}
+		if chCrit {
+			critNames = append(critNames, ch.cfg.Name)
+		}
 		critParts = append(critParts, fmt.Sprintf("%s=%s", ch.cfg.Name, fmtTemp(ch.temp)))
 		c.applyCeiling(ch, cs.d, cs.early)
 	}
 	if crit {
-		c.raise("temp", "critical temperature reached: "+strings.Join(critParts, " ")+" -> 255")
+		c.raise("temp", "critical temperature reached on "+strings.Join(critNames, ", ")+": "+strings.Join(critParts, " ")+" -> 255")
 	}
 	if cs.panic {
 		applyPanic(chans)

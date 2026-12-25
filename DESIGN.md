@@ -818,8 +818,9 @@ writer lock and may run next to the live daemon: its log is memory only
 (`serveEventLog`), and unless `--run-dir`/`--state-dir` name one it has a run directory of
 its own (temporary, removed at the end) and no state directory (`dryRunDirs`, #62; the
 environment variables do not count, the CLI finds the live daemon by them). It never opens
-`[log] file`. The config file is the shared part: a write from its dashboard or a due
-schedule reaches it. CLI runs without the daemon write
+`[log] file`, runs no schedules (a switch writes the config file) and keeps its automatic
+certificate in the run directory (`tlsManager.autoDir`). The config file is the shared part:
+a change made on its dashboard reaches it. CLI runs without the daemon write
 through the same file (onfailure `alert`, apt hook: the alert hook; `failsafe`: the stop
 marker) and read it (`n5-fangov events`, `ReadFile`: a permission error is exit 1, a
 missing file "no events"). Merge by ID like the alert ring: an unknown
@@ -1704,13 +1705,13 @@ optional body of `PUT /api/presets/{name}`, section 9).
 ## 12. Deploy
 
 `deploy/n5-fangov.service`: `Type=notify`, `NotifyAccess=main`, `WatchdogSec=60`,
-`Environment=N5FANGOV_UNIT_START=1`, `ExecStartPre=/usr/bin/n5-fangov check --quiet` (only with
+`Environment=N5FANGOV_UNIT_START=1`, `ExecStartPre=+-/usr/bin/udevadm settle --timeout=10` (udev loads the driver by its DMI alias;
+bounded, ignored on failure, delays this unit only; #78), `ExecStartPre=/usr/bin/n5-fangov check --quiet` (only with
 `N5FANGOV_UNIT_START=1` or `--unit-start` does `check` send the start alert; `INVOCATION_ID` is set
 for every process systemd starts; a variable and not a flag, so a rolled-back older binary still
 starts under this unit; `serve` removes it from its environment), `ExecStopPost=/usr/bin/n5-fangov failsafe`,
 `Restart=always`, `RestartSec=5`, `StartLimitBurst=5` / `StartLimitIntervalSec=300`,
 `OnFailure=n5-fangov-onfailure.service`, `Conflicts=n5-fand.service`,
-`Wants=`/`After=systemd-udev-settle.service` (udev loads the driver by its DMI alias; #78),
 `After=systemd-modules-load.service`, `TimeoutStopSec=20`, `Nice=-5`. Directories:
 `RuntimeDirectory=n5-fangov` (0750, preserved), `LogsDirectory=n5-fangov` (0750),
 `StateDirectory=n5-fangov` (0700), `UMask=0077`. Sandbox: `NoNewPrivileges`,

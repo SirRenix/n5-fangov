@@ -445,7 +445,12 @@ func TestAlertQueueProblem(t *testing.T) {
 	broken.Store(true)
 	looked := make(chan struct{}, 100)
 	m.queue = func() error {
-		defer func() { looked <- struct{}{} }()
+		defer func() {
+			select {
+			case looked <- struct{}{}:
+			default:
+			}
+		}()
 		if broken.Load() {
 			return errors.New("read-only file system")
 		}

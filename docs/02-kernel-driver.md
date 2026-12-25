@@ -141,8 +141,8 @@ register dump that does not return within 5 s is abandoned.
 At boot udev loads the module through its DMI alias on every board in the driver's table;
 packages up to `0.2.1+sr1` also shipped `/usr/lib/modules-load.d/minisforum-n5-it5571.conf`,
 `0.2.1+sr2` drops it. To keep the module from loading, put
-`blacklist minisforum_n5_it5571` into `/etc/modprobe.d/`. The daemon's unit waits for
-udev to finish (`systemd-udev-settle.service`), so its first start finds the driver. The daemon's sandbox cannot load
+`blacklist minisforum_n5_it5571` into `/etc/modprobe.d/`. The daemon's unit waits up to
+10 s for udev to finish (`udevadm settle`), so its first start finds the driver. The daemon's sandbox cannot load
 modules itself. A file of the same name under `/etc/modprobe.d/` replaces the package's
 option file.
 

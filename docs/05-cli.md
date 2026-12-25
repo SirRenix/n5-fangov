@@ -292,7 +292,7 @@ n5-fangov serve --dry-run --listen none
 
 reads the live config and sensors and logs what it would write. It leaves the running daemon
 alone: history, alerts, events, sessions, tokens and config versions stay in memory, the log
-file is not opened, and socket and cooldown stamps are in a temporary run directory (named in
+file is not opened, schedules do not switch presets, and socket, certificate and cooldown stamps are in a temporary run directory (named in
 the first log line, removed at the end). `N5FANGOV_RUN_DIR=<that directory> n5-fangov status`
 talks to it. `--run-dir` and `--state-dir` name directories to use and keep instead; the
 environment variables do not.
@@ -300,8 +300,8 @@ environment variables do not.
 - Without `--listen none` it wants the address of `[web]`, which the running daemon holds;
   give another one with `--listen`.
 - Alerts are delivered over the configured transport, with a cooldown of their own.
-- The config file is the live one: a change made on its dashboard and a due schedule write
-  it. Use `--config` with a copy to try changes.
+- The config file is the live one: a change made on its dashboard writes it, without
+  keeping a version. Use `--config` with a copy to try changes.
 
 ## API tokens
 

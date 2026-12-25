@@ -53,6 +53,7 @@ type tlsManager struct {
 	pinMu      sync.Mutex
 	cfgPath    string
 	dir        string
+	autoDir    string // the automatic pair; dir, but for a dry run
 	hosts      []string
 	org        string
 	mode       string
@@ -73,7 +74,7 @@ func newTLSManager(cfgPath string, w webSpec, hosts []string) *tlsManager {
 		cfgPath = abs
 	}
 	return &tlsManager{
-		cfgPath: cfgPath, dir: tlsDir(cfgPath), hosts: hosts, org: setupOrg,
+		cfgPath: cfgPath, dir: tlsDir(cfgPath), autoDir: tlsDir(cfgPath), hosts: hosts, org: setupOrg,
 		mode: w.TLS, certFile: w.CertFile, keyFile: w.KeyFile, ownsConfig: true,
 		store: &tlscert.Store{}, logf: log.Printf,
 	}
@@ -103,7 +104,7 @@ func (m *tlsManager) loadLocked(create bool) (string, error) {
 		}
 		return m.certFile, nil
 	}
-	certPath, keyPath := tlscert.Paths(m.dir)
+	certPath, keyPath := tlscert.Paths(m.autoDir)
 	if !create {
 		cert, err := tlscert.LoadFiles(certPath, keyPath)
 		if err != nil {
@@ -161,7 +162,7 @@ func (m *tlsManager) serve(cert tls.Certificate) error {
 }
 
 func (m *tlsManager) options() tlscert.Options {
-	return tlscert.Options{Dir: m.dir, Hosts: m.hosts, Org: m.org, Logf: m.logf}
+	return tlscert.Options{Dir: m.autoDir, Hosts: m.hosts, Org: m.org, Logf: m.logf}
 }
 
 // Mode returns the configured tls mode ("file" also during a fallback).

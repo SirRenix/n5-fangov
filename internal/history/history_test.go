@@ -193,6 +193,22 @@ func TestClockSetBack(t *testing.T) {
 	}
 }
 
+// TestClockAheadAtStart: the first bucket of a process that starts within one
+// goes too when the clock was ahead (the usual case: NTP corrects it after
+// the boot).
+func TestClockAheadAtStart(t *testing.T) {
+	c := &clock{t: time.Unix(t0+2*3600+130, 0)}
+	s := New("", 10*time.Second, c.now, nil)
+	fill(s, c, 12, 10, 90)
+	c.t = time.Unix(t0+250, 0)
+	fill(s, c, 6, 10, 20)
+	for i, p := range [][]Point{s.raw, s.min1.all(), s.min5.all()} {
+		if last := p[len(p)-1].TS; last > c.t.Unix() {
+			t.Errorf("tier %d: point %d s ahead kept", i, last-c.t.Unix())
+		}
+	}
+}
+
 // TestBootWithWrongClock: the daemon starts with a clock far in the past
 // (dead battery) or a stored history far ahead of it. The history is kept,
 // hidden until the clock is right, and the present is recorded meanwhile.

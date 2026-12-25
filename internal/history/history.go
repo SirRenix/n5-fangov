@@ -162,13 +162,16 @@ func (s *Store) Push(p Point) {
 // from before the start is not judged: at a boot with a dead clock battery
 // the present is wrong and the stored history right.
 func (s *Store) dropAheadLocked(now int64) {
-	lo, hi := max(s.from, now+1), s.to
-	drop := func(p Point) bool { return p.TS >= lo && p.TS <= hi }
-	s.min1.closeOpen(now)
-	s.min5.closeOpen(now)
-	s.raw = slices.DeleteFunc(s.raw, drop)
-	s.min1.pts = slices.DeleteFunc(s.min1.pts, drop)
-	s.min5.pts = slices.DeleteFunc(s.min5.pts, drop)
+	drop := func(from int64) func(Point) bool {
+		lo, hi := max(from, now+1), s.to
+		return func(p Point) bool { return p.TS >= lo && p.TS <= hi }
+	}
+	s.raw = slices.DeleteFunc(s.raw, drop(s.from))
+	for _, t := range []*tier{&s.min1, &s.min5} {
+		t.closeOpen(now)
+		// a bucket carries its start, which lies before the first point
+		t.pts = slices.DeleteFunc(t.pts, drop(t.bucketStart(s.from)))
+	}
 }
 
 // insert puts p into pts at its place by time (after an equal one).

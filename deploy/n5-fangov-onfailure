@@ -15,9 +15,10 @@ mkdir -p "$RUN"
 # last run did not succeed, as "<argv> (exited with code N)" or "<argv>
 # (killed by signal N/NAME)"; empty when all succeeded or none ran. systemctl
 # prints one "{ path=... ; argv[]=... ; ... ; code=exited ; status=1 }" per
-# command.
+# command; one marked "-" in the unit (ignore_errors=yes) is never the cause.
 failed_cmd() {
     systemctl show -p "$1" --value "$UNIT" 2>/dev/null | sed -n \
+        -e '/ignore_errors=yes/d' \
         -e 's/.*argv\[\]=\([^;]*\) ;.*code=exited ; status=\([1-9][0-9]*\).*/\1 (exited with code \2)/p' \
         -e 's/.*argv\[\]=\([^;]*\) ;.*code=\(killed\|dumped\) ; status=\([0-9A-Z/]*\).*/\1 (\2 by signal \3)/p' | head -n 1
 }

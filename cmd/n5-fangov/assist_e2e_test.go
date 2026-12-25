@@ -37,14 +37,14 @@ func startE2E(t *testing.T) *e2eDaemon {
 	t.Helper()
 	base := t.TempDir()
 	rdir, sdir := filepath.Join(base, "run"), filepath.Join(base, "state")
-	d := startE2EWith(t, "", "--run-dir", rdir, "--state-dir", sdir)
+	d := startE2EWith(t, nil, "--run-dir", rdir, "--state-dir", sdir)
 	d.state, d.api = sdir, newAPI(rdir)
 	return d
 }
 
-// startE2EWith starts `serve --dry-run` with args and [log].file = logFile;
+// startE2EWith starts `serve --dry-run` with args on the config edit changed;
 // state and api are the caller's to set.
-func startE2EWith(t *testing.T, logFile string, args ...string) *e2eDaemon {
+func startE2EWith(t *testing.T, edit func(*config.Config), args ...string) *e2eDaemon {
 	t.Helper()
 	root := hwmontest.Copy(t, hwmontest.N5Pro(t))
 	t.Setenv("N5FANGOV_SYSFS", root)
@@ -56,7 +56,10 @@ func startE2EWith(t *testing.T, logFile string, args ...string) *e2eDaemon {
 	cfg.Channels = config.N5ProChannels()
 	cfg.Web = config.Web{Listen: "127.0.0.1:0", Auth: "none", TLS: "off"}
 	cfg.Alert.Transport = "log"
-	cfg.Log.File = logFile
+	cfg.Log.File = ""
+	if edit != nil {
+		edit(&cfg)
+	}
 	if err := os.WriteFile(cfgPath, config.Marshal(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +277,8 @@ func TestConfigVersionsEndToEnd(t *testing.T) {
 // next to a running daemon touches neither its state directory (history,
 // alerts, config versions), its run directory (socket, state, stamps) nor
 // its log file, also when the environment names them, and removes its own
-// run directory.
+// run directory. The config file keeps a hand edit although a schedule entry
+// is due, and the certificate for its listener does not go beside it.
 func TestDryRunLeavesLiveDaemonAlone(t *testing.T) {
 	live, tmp := t.TempDir(), t.TempDir()
 	t.Setenv("N5FANGOV_RUN_DIR", filepath.Join(live, "run"))
@@ -294,7 +298,15 @@ func TestDryRunLeavesLiveDaemonAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	d := startE2EWith(t, filepath.Join(live, "daemon.log"))
+	var before []byte
+	d := startE2EWith(t, func(c *config.Config) {
+		c.Log.File = filepath.Join(live, "daemon.log")
+		c.Web.TLS = "auto"
+		c.Schedules = []config.Schedule{{Preset: "n5pro-quiet"}}
+		c.Channels[0].Critical-- // the hand edit the preset would replace
+		before = config.Marshal(*c)
+	})
+	d.wait("listener", func() bool { return strings.Contains(d.logged(), "web: listening on https://") })
 	own, _ := filepath.Glob(filepath.Join(tmp, "n5-fangov-dry-run-*"))
 	if len(own) != 1 {
 		t.Fatalf("own run directory: %v", own)
@@ -305,7 +317,14 @@ func TestDryRunLeavesLiveDaemonAlone(t *testing.T) {
 	if err := newAPI(own[0]).get("/api/state", &st); err != nil || !st.DryRun {
 		t.Errorf("state over the private socket: %+v, %v", st, err)
 	}
+	time.Sleep(300 * time.Millisecond) // a scheduler would have switched right after READY
 	d.stop()
+	if after, err := os.ReadFile(d.cfgPath); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("config file changed (%v); log:\n%s", err, d.logged())
+	}
+	if _, err := os.Stat(tlsDir(d.cfgPath)); !os.IsNotExist(err) {
+		t.Errorf("tls directory beside the config: %v", err)
+	}
 	if left, _ := filepath.Glob(filepath.Join(tmp, "n5-fangov-dry-run-*")); len(left) != 0 {
 		t.Errorf("left behind: %v", left)
 	}
