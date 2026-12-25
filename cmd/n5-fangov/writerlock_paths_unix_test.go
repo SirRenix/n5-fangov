@@ -9,8 +9,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/SirRenix/n5-fangov/internal/config"
 )
 
 // Writer-lock paths outside serve (audit 2026-10-16 G7, rc2 review R5) and
@@ -58,6 +62,63 @@ func TestFailsafeWritesNothingWhileLockBusy(t *testing.T) {
 	}
 	if after := snapshotTree(t, root); reflect.DeepEqual(before, after) {
 		t.Fatal("control: failsafe with a free lock changed nothing; the busy case proves nothing")
+	}
+}
+
+// The lock of the daemon that just ended but cannot die (#68) does not keep
+// failsafe (its ExecStopPost) from the safe state; every other holder does.
+func TestFailsafeAfterUnkillableDaemon(t *testing.T) {
+	me := strconv.Itoa(os.Getpid())
+	for _, tc := range []struct {
+		name, holder string
+		env          map[string]string // SERVICE_RESULT, EXIT_CODE, MAINPID
+		write        bool
+	}{
+		{"main process not reaped", "serve", map[string]string{"SERVICE_RESULT": "timeout", "MAINPID": me}, true},
+		{"watchdog, no exit code", "serve", map[string]string{"SERVICE_RESULT": "watchdog"}, true},
+		{"daemon beside the unit", "serve", map[string]string{"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "MAINPID": "1"}, false},
+		{"failsafe by hand", "serve", nil, false},
+		{"validate after a watchdog kill", "validate", map[string]string{"SERVICE_RESULT": "watchdog", "MAINPID": me}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fakeN5(t, false)
+			setManual(t, root)
+			dir := t.TempDir()
+			t.Setenv("N5FANGOV_RUN_DIR", dir)
+			for _, k := range []string{"SERVICE_RESULT", "EXIT_CODE", "MAINPID"} {
+				t.Setenv(k, tc.env[k])
+			}
+			release, err := acquireWriterLock(dir, tc.holder)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			before := snapshotTree(t, root)
+			stdout, _, rc := captureOutput(t, func() int {
+				return cmdFailsafe([]string{"--config", filepath.Join(t.TempDir(), "none.toml")})
+			})
+			if rc != exitOK {
+				t.Fatalf("rc %d\n%s", rc, stdout)
+			}
+			wrote := !reflect.DeepEqual(before, snapshotTree(t, root))
+			if wrote != tc.write || strings.Contains(stdout, "safe state set on n5pro") != tc.write {
+				t.Fatalf("wrote %v, want %v\n%s", wrote, tc.write, stdout)
+			}
+		})
+	}
+}
+
+// A config that cannot be read in time (hanging disk) costs the configured
+// stop values, not the safe state.
+func TestFailsafeConfigTimeout(t *testing.T) {
+	old := failsafeLoad
+	hang := make(chan struct{})
+	t.Cleanup(func() { failsafeLoad = old })
+	defer close(hang)
+	failsafeLoad = func(string) (config.Config, []string, error) { <-hang; return config.Config{}, nil, nil }
+	cfg, warns := failsafeConfig("/x/config.toml", 20*time.Millisecond)
+	if len(warns) != 1 || !strings.Contains(warns[0], "built-in safe state") || !reflect.DeepEqual(cfg, config.Default()) {
+		t.Fatalf("cfg %+v warns %v", cfg, warns)
 	}
 }
 

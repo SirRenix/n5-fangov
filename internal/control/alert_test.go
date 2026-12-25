@@ -3,6 +3,7 @@
 package control
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -103,6 +104,66 @@ func TestAlertStampWriteErrorLoggedOnce(t *testing.T) {
 	}
 	if n := h.log.count("alert stamp "); n != 1 {
 		t.Errorf("stamp error lines = %d, want 1:\n%s", n, strings.Join(h.log.lines, "\n"))
+	}
+}
+
+// failSink reports a delivery failure while fail is set.
+type failSink struct {
+	fakeAlerter
+	fail bool
+}
+
+func (s *failSink) Send(kind, msg string) error {
+	s.Alert(kind, msg)
+	if s.fail {
+		return errors.New("no route to mail server")
+	}
+	return nil
+}
+
+// TestFailedAlertRetried (#72): an alert that was not delivered blocks its
+// kind for alertRetry, not for the whole cooldown, also across a restart
+// (stamp file), and does not count as the last delivered one; a delivered
+// alert starts the full cooldown.
+func TestFailedAlertRetried(t *testing.T) {
+	dir := t.TempDir()
+	sink := &failSink{fail: true}
+	h := newHarness(t, n5cfg(), func(o *Options) { o.RunDir = dir })
+	h.c.alert = sink
+	h.cycles(1)
+	h.sensors.get("k10temp").set(95000)
+	h.cycles(1)
+	if n := sink.count("temp"); n != 1 {
+		t.Fatalf("attempts = %d, want 1", n)
+	}
+	if !h.log.contains("alert: no route to mail server") {
+		t.Error("failure not logged")
+	}
+	h.cycles(6) // one minute: a broken transport is not started every cycle
+	if n := sink.count("temp"); n != 1 {
+		t.Errorf("attempts inside alertRetry = %d, want 1", n)
+	}
+	if ts, ok := h.c.Snapshot().Alerts["temp"]; ok {
+		t.Errorf("snapshot names a lost alert as delivered (%d)", ts)
+	}
+	// a daemon restarted now takes the shortened stamp over
+	h2 := newHarness(t, n5cfg(), func(o *Options) { o.RunDir = dir })
+	h2.clock.t = h.clock.now().Add(alertRetry)
+	h2.sensors.get("k10temp").set(95000)
+	h2.cycles(1)
+	if n := h2.alerts.count("temp"); n != 1 {
+		t.Errorf("after a restart: %d alerts, want 1", n)
+	}
+	sink.fail = false
+	h.clock.advance(alertRetry)
+	h.cycles(1)
+	if n := sink.count("temp"); n != 2 {
+		t.Fatalf("attempts after alertRetry = %d, want 2", n)
+	}
+	h.clock.advance(20 * time.Minute)
+	h.cycles(1)
+	if n := sink.count("temp"); n != 2 {
+		t.Errorf("a delivered alert was repeated inside the cooldown: %d", n)
 	}
 }
 

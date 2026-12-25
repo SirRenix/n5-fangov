@@ -7,7 +7,7 @@
 set -u
 UNIT=n5-fangov
 RUN=${N5FANGOV_RUN_DIR:-/run/n5-fangov}
-BIN=/usr/bin/n5-fangov
+BIN=${N5FANGOV_BIN:-/usr/bin/n5-fangov}
 COOLDOWN=1800
 mkdir -p "$RUN"
 
@@ -101,12 +101,20 @@ if (( now - stamp < COOLDOWN )); then
     exit 0
 fi
 logger -t n5-fangov-onfailure "[$typ] $why"
+sent=0
 if [[ -x "$BIN" ]]; then
-    timeout 30 "$BIN" alert "$typ" "$msg" || logger -t n5-fangov-onfailure "n5-fangov alert failed (rc $?)"
+    # `alert` exits 1 when the transport reports a failure (no network yet at
+    # boot, notification stack not up): three tries, 30 s apart
+    for try in 1 2 3; do
+        if timeout 45 "$BIN" alert "$typ" "$msg"; then sent=1; break; fi
+        logger -t n5-fangov-onfailure "n5-fangov alert failed (try $try of 3)"
+        (( try < 3 )) && sleep 30
+    done
 else
     logger -t n5-fangov-onfailure "$BIN missing, alert not sent: $msg"
 fi
 # Stamp AFTER sending so the alert package's own cooldown (if file-based) does not
-# see a fresh stamp and suppress this very alert.
-echo "$now" > "$RUN/alert.$typ"
+# see a fresh stamp and suppress this very alert. No stamp for an alert that
+# did not go out: the next failure reports again.
+(( sent )) && echo "$now" > "$RUN/alert.$typ"
 exit 0

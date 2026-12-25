@@ -365,7 +365,7 @@ forbid. `make verify-deploy` checks the units ([Build](11-development.md#build))
 | Setting | Effect |
 |---|---|
 | `NoNewPrivileges=yes`, `LockPersonality=yes`, `RestrictRealtime=yes` | no privilege escalation from the daemon |
-| `ProtectSystem=strict` + `ReadWritePaths=-/etc/n5-fangov -/run/n5-fangov -/var/log/n5-fangov -/var/lib/n5-fangov -/sys/class/hwmon -/sys/devices/platform -/var/spool/postfix/maildrop -/etc/pve/notification-templates` | whole file system read-only except config/presets/tls, runtime dir, logs, state dir, the hwmon attributes (the pwm files of the supported chips live under `/sys/devices/platform/<driver>/hwmon/hwmonN`, `/sys/class/hwmon` holds the symlinks; the rest of `/sys` is read), the postfix maildrop (alerts via `mail`) and the PVE template directory (the daemon may write into it but cannot create it); `-` = a missing path does not fail the start |
+| `ProtectSystem=strict` + `ReadWritePaths=-/etc/n5-fangov -/run/n5-fangov -/var/log/n5-fangov -/var/lib/n5-fangov -/sys/class/hwmon -/sys/devices/platform -/var/spool/postfix/maildrop -/etc/pve/notification-templates -/var/lib/pve-manager/notifications/queue` | whole file system read-only except config/presets/tls, runtime dir, logs, state dir, the hwmon attributes (the pwm files of the supported chips live under `/sys/devices/platform/<driver>/hwmon/hwmonN`, `/sys/class/hwmon` holds the symlinks; the rest of `/sys` is read), the postfix maildrop (alerts via `mail`), the PVE template directory (the daemon may write into it but cannot create it) and the PVE notification queue; `-` = a missing path does not fail the start |
 | `ProtectKernelTunables=no` | **must stay `no`**: the pwm files are kernel tunables |
 | `ProtectHome=yes`, `PrivateTmp=yes`, `PrivateDevices=yes`, `ProtectControlGroups=yes` | no access to home, private /tmp, no physical devices in /dev, cgroups read-only |
 | `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`, `RestrictNamespaces=yes` | socket, TCP/HTTP(S), netlink for the interface list (the fallback when the TLS certificate needs the box's addresses), nothing else |
@@ -375,9 +375,13 @@ forbid. `make verify-deploy` checks the units ([Build](11-development.md#build))
 
 ## Alert delivery under the sandbox
 
-Alerts run `perl -MPVE::Notify` or `mail(1)` from inside this sandbox. Verified: **PVE
-notification targets of type SMTP**; the Proxmox stack talks to the mail server
-itself. The `mail(1)`/sendmail path on non-PVE hosts, and a PVE *sendmail* target,
+Alerts run `perl -MPVE::Notify` or `mail(1)` from inside this sandbox. Verified up to
+Proxmox VE 9.2: **PVE notification targets of type SMTP**; the Proxmox stack talks to the
+mail server itself. Since 9.3 it only stores the message in
+`/var/lib/pve-manager/notifications/queue`, and `pve-notify-worker` sends it outside this
+sandbox. n5-fangov then sees whether the message was stored, not whether it was sent:
+`journalctl -u pve-notify-worker`. The queue is writable for the daemon since 0.7.1, when
+it existed at the daemon's start; after the upgrade to 9.3 restart the daemon. The `mail(1)`/sendmail path on non-PVE hosts, and a PVE *sendmail* target,
 hand the message to postfix's `postdrop`, which writes into
 `/var/spool/postfix/maildrop`. That directory is in `ReadWritePaths`, but it is
 `0730 postfix:postdrop` and `NoNewPrivileges` suppresses the setgid bit `postdrop`

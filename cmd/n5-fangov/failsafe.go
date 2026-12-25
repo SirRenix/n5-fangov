@@ -7,7 +7,9 @@ import (
 	"log"
 	"os"
 	"strings"
+	"time"
 
+	"github.com/SirRenix/n5-fangov/internal/config"
 	"github.com/SirRenix/n5-fangov/internal/hwmon"
 )
 
@@ -43,9 +45,12 @@ func cmdFailsafe(args []string) int {
 	// to start next to it): it restores the channels it touched itself, a
 	// second writer here would interfere with its measurement.
 	// Any other lock problem (run dir not writable) does not stop the
-	// failsafe.
+	// failsafe, and neither does the lock of the daemon that just ended but
+	// whose process cannot die (endedDaemonHoldsLock).
 	release, err := acquireWriterLock(runDir(), "failsafe")
 	switch {
+	case endedDaemonHoldsLock(err, os.Getenv):
+		fmt.Printf("failsafe: %v; that is the ended daemon, its process cannot exit (hanging disk or driver call?): setting the safe state without the lock\n", err)
 	case errors.Is(err, errWriterBusy):
 		fmt.Printf("failsafe: %v; that writer restores its own channels, nothing written here\n", err)
 		return exitOK
@@ -55,7 +60,7 @@ func cmdFailsafe(args []string) int {
 		defer release()
 	}
 
-	cfg, warns, _ := loadConfig(*cfgPath)
+	cfg, warns := failsafeConfig(*cfgPath, failsafeConfigWait)
 	for _, w := range warns {
 		fmt.Printf("failsafe: config: %s\n", w)
 	}
@@ -88,16 +93,53 @@ func cmdFailsafe(args []string) int {
 	return exitOK
 }
 
+// failsafeConfigWait bounds reading the config: the safe state must not wait
+// for a disk that hangs.
+const failsafeConfigWait = 3 * time.Second
+
+// failsafeConfig is loadConfig, given up after wait: the built-in defaults
+// then decide (on the N5 Pro pwm1/2 auto, pwm3 at 140).
+func failsafeConfig(path string, wait time.Duration) (config.Config, []string) {
+	type result struct {
+		cfg   config.Config
+		warns []string
+	}
+	ch, load := make(chan result, 1), failsafeLoad
+	go func() {
+		cfg, warns, _ := load(path)
+		ch <- result{cfg, warns}
+	}()
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case r := <-ch:
+		return r.cfg, r.warns
+	case <-t.C:
+		return config.Default(), []string{fmt.Sprintf("%s not readable within %s, built-in safe state", path, wait)}
+	}
+}
+
+// failsafeLoad is loadConfig; alertSink builds cmdAlert's sink. Tests
+// replace them.
+var (
+	failsafeLoad = loadConfig
+	alertSink    = newAlerter
+)
+
 // cmdAlert is the hidden entry the onfailure unit uses:
 //
 //	n5-fangov alert <type> <message...>
 //
-// It delegates to internal/alert (PVE::Notify → mail → log) and always exits 0.
+// It delegates to internal/alert (PVE::Notify → mail → log). Exit 1 when the
+// transport reports that the alert was not delivered: the unit's script
+// then tries again and writes no cooldown stamp.
 func cmdAlert(args []string) int {
 	if len(args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: n5-fangov alert <type> <message>")
 		return exitUsage
 	}
-	sendAlert(newAlerter(), args[0], strings.Join(args[1:], " "))
+	if sendAlert(alertSink(), args[0], strings.Join(args[1:], " ")) != nil {
+		return exitFail
+	}
 	return exitOK
 }

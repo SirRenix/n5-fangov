@@ -63,6 +63,11 @@ func RawCapacity(interval time.Duration) int {
 
 // Store keeps the three tiers. All methods are safe for concurrent use.
 type Store struct {
+	// saveMu orders the saves (the loop's background one, Stop's last one):
+	// the snapshot is taken under it, so the last save to run writes the
+	// newest points. Never taken by Push or Range: a hanging disk holds a
+	// Save, not the regulation loop.
+	saveMu   sync.Mutex
 	mu       sync.Mutex
 	path     string // "" = memory only
 	interval time.Duration
@@ -180,6 +185,8 @@ func (s *Store) Save() error {
 	if s.path == "" {
 		return nil
 	}
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	s.mu.Lock()
 	f := file{Format: format, Interval: s.interval.String(), Raw: s.raw, Min1: s.min1.all(), Min5: s.min5.all()}
 	if f.Raw == nil {

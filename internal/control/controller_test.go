@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -999,6 +1000,59 @@ func TestSnapshotStatusConstants(t *testing.T) {
 	}
 }
 
+// waitSaved waits for the background history save to end.
+func waitSaved(t *testing.T, c *Controller) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); c.saving.Load(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("history save still running")
+		}
+	}
+}
+
+// TestHistorySaveHangs (#69): a save that never returns (hanging disk)
+// holds neither saveHistory nor the cycles after it; the next period starts
+// no second save and logs it once; Stop sets the safe state first and gives
+// the last save up.
+func TestHistorySaveHangs(t *testing.T) {
+	h := newHarness(t, n5cfg(), nil)
+	release, started := make(chan struct{}), make(chan struct{}, 8)
+	var calls atomic.Int32
+	h.c.saveHist = func() error { calls.Add(1); started <- struct{}{}; <-release; return nil }
+	defer close(release)
+	h.cycles(1)
+	step := func(name string, fn func()) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() { defer close(done); fn() }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s waits for the hanging save", name)
+		}
+	}
+	h.clock.advance(historySaveEvery)
+	step("saveHistory", h.c.saveHistory)
+	step("start of the save", func() { <-started })
+	h.sensors.get("k10temp").set(90000)
+	step("cycle", func() { h.cycles(1) })
+	h.expectDuty("cpu", 255)
+	for i := 0; i < 3; i++ {
+		h.clock.advance(historySaveEvery)
+		step("second saveHistory", h.c.saveHistory)
+	}
+	if n := h.log.count("previous save has not finished"); n != 1 {
+		t.Errorf("hanging save logged %d times, want 1", n)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("saves started: %d, want 1", n)
+	}
+	step("last save", func() { h.c.saveHistoryAtStop(20 * time.Millisecond) })
+	if h.log.count("stopping without it") != 1 {
+		t.Error("abandoned last save not logged")
+	}
+}
+
 func TestHistoryPersisted(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "history.json")
 	cfg := n5cfg()
@@ -1011,6 +1065,7 @@ func TestHistoryPersisted(t *testing.T) {
 	}
 	h.cycles(60) // 10 min at 10 s
 	h.c.saveHistory()
+	waitSaved(t, h.c)
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("history not saved after %s: %v", historySaveEvery, err)
 	}

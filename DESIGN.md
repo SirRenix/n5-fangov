@@ -612,7 +612,7 @@ type Store struct{…}
 func New(path string, interval time.Duration, now func() time.Time, logf func(string, ...any)) *Store
 func (s *Store) Push(p Point)                // called by the controller once per cycle (under its lock is fine: O(1))
 func (s *Store) Range(span time.Duration, since int64) []Point   // tier by span: ≤ 2 h raw, ≤ 24 h 1-min, else 5-min; ts ≥ now−span and ts > since
-func (s *Store) Save() error                 // atomic JSON, 0600; called every 10 min by the controller loop and from Stop
+func (s *Store) Save() error                 // atomic JSON, 0600; every 10 min on a goroutine beside the loop, from Stop bounded to 5 s; saves are ordered
 func (s *Store) Load()                       // at New: file missing/corrupt → empty + one log line; points older than their tier are dropped
 func (s *Store) SetInterval(d time.Duration) // reload changed [daemon].interval: raw capacity recomputed, tier trimmed
 func RawCapacity(interval time.Duration) int // 2h / interval, at least 1
@@ -660,7 +660,9 @@ file `state.json` is unchanged.
 - `Reload(rawTOML)` swaps curves, sensors, `[daemon]`, `[dashboard]` and `[[assist]]` values atomically;
   a changed channel set or profile returns `ErrRestartRequired` and applies nothing.
 - Alert cooldown lives here: `raise(kind, msg)` checks the stamp `RunDir/alert.<kind>`
-  (and its in-memory copy) against `alert_cooldown`; alerts are sent asynchronously.
+  (and its in-memory copy) against `alert_cooldown`; alerts are sent asynchronously. The stamp
+  is written before the delivery; when the sink reports a failure (`AlertSender`) it is set back
+  so that 2 min of the cooldown are left (`alertRetry`, `startAlertRetry` for start alerts).
   The initial snapshot has `status: "starting"`; READY=1 waits for a different status (or
   2 × interval + 5 s).
 
@@ -1686,7 +1688,8 @@ starts under this unit; `serve` removes it from its environment), `ExecStopPost=
 `StateDirectory=n5-fangov` (0700), `UMask=0077`. Sandbox: `NoNewPrivileges`,
 `ProtectSystem=strict` + `ReadWritePaths=-/etc/n5-fangov -/run/n5-fangov -/var/log/n5-fangov
 -/var/lib/n5-fangov -/sys/class/hwmon -/sys/devices/platform -/var/spool/postfix/maildrop
--/etc/pve/notification-templates` (the pwm files of every supported chip live under
+-/etc/pve/notification-templates -/var/lib/pve-manager/notifications/queue` (the queue: PVE::Notify
+of Proxmox VE 9.3 and later; the pwm files of every supported chip live under
 `/sys/devices/platform/<driver>/hwmon/hwmonN` — it5571, nct6775, it87 are platform
 drivers; `/sys/class/hwmon` holds the symlinks the daemon opens; everything else under
 `/sys` is read-only, which is all the sensors, DMI and disk temperatures need — narrowed
@@ -1749,7 +1752,11 @@ Watchdog: the loop sends `WATCHDOG=1` every cycle; serve pings every 10 s from a
 at 30 s so two cycles fit into 60 s. `n5-fangov-onfailure` reads
 `Result/ExecMainCode/ExecMainStatus`, sleeps 8 s, polls `is-active` up to 25 s while
 `activating`; `active` → `restart` alert, still `activating` → "restart in progress" (same
-kind), else `failed`; cooldown 30 min via `/run/n5-fangov/alert.<kind>`.
+kind), else `failed`; three tries 30 s apart while `n5-fangov alert` exits 1; cooldown 30 min via
+`/run/n5-fangov/alert.<kind>`, stamped only for a delivered alert. `failsafe` (ExecStopPost) sets
+the safe state without the writer lock when its holder is the daemon that just ended
+(`endedDaemonHoldsLock`: holder `serve` and `$MAINPID` names it, or no `$EXIT_CODE` after
+`timeout`/`watchdog`). The log file is written through a queue (`logfile.Async`, 1024 lines).
 
 Runtime files: `/run/n5-fangov/n5-fangov.sock` (CLI, root only), `state.json`,
 `override.<name>`, `panic.until`, `alert.<kind>`; `/var/lib/n5-fangov/sessions.json`, `tokens.json`,
