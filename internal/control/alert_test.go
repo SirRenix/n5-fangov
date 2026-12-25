@@ -218,3 +218,32 @@ func TestAlertLinesCarryPriorityPrefix(t *testing.T) {
 		t.Errorf("StripPrefix altered %q", got)
 	}
 }
+
+// TestTempAlertNamesCriticalChannel: the text names the critical channels
+// before the temperatures of all, so the alerts of two channels differ.
+func TestTempAlertNamesCriticalChannel(t *testing.T) {
+	h := newHarness(t, n5cfg(), nil)
+	h.cycles(1)
+	h.sensors.get("k10temp").set(95000)
+	h.cycles(1)
+	h.sensors.get("k10temp").set(40000)
+	h.sensors.get("nvme:max").set(80000)
+	h.clock.advance(31 * time.Minute) // past the cooldown
+	h.cycles(1)
+	h.alerts.mu.Lock()
+	defer h.alerts.mu.Unlock()
+	var got []string
+	for i, k := range h.alerts.kinds {
+		if k == "temp" {
+			got = append(got, h.alerts.msgs[i])
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("temp alerts = %q, want 2", got)
+	}
+	for i, want := range []string{"reached on cpu: ", "reached on ssd: "} {
+		if !strings.Contains(got[i], want) {
+			t.Errorf("alert %d = %q, want %q in it", i, got[i], want)
+		}
+	}
+}

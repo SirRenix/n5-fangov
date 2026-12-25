@@ -90,3 +90,26 @@ func TestFileMemoryOnlyAndWriteFailure(t *testing.T) {
 		t.Errorf("lock failure logged %v", lg.lines)
 	}
 }
+
+// TestFileChangedSameSizeAndTime: a counter another process raised leaves
+// size and, within the clock tick of the file system, mtime alike; the file
+// is a new one all the same.
+func TestFileChangedSameSizeAndTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ring.json")
+	a, b := New[rec](path, "x", "y", nil), New[rec](path, "x", "y", nil)
+	a.Write([]rec{{ID: 5}})
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Changed() {
+		t.Error("own write seen as a change")
+	}
+	b.Write([]rec{{ID: 6}})
+	if err := os.Chtimes(path, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if !a.Changed() {
+		t.Error("the other ring's write of the same size and time not seen")
+	}
+}

@@ -26,6 +26,17 @@ var templateFS embed.FS
 // (pve-notify-worker sends it); the unit's sandbox must leave it writable.
 const QueuePath = "/var/lib/pve-manager/notifications/queue"
 
+// QueueWritable reports why this process cannot put a notification into the
+// queue at path (QueuePath); nil when it can, or when there is none (before
+// Proxmox VE 9.3). The answer holds for the caller only: a CLI run outside
+// the unit's sandbox can write where the daemon cannot.
+func QueueWritable(path string) error {
+	if st, err := os.Stat(path); err != nil || !st.IsDir() {
+		return nil
+	}
+	return accessWrite(path)
+}
+
 // TemplatePath is the PVE override directory for notification templates:
 // files there take precedence over /usr/share/pve-manager/templates/default
 // and live on pmxcfs (cluster-wide, modes ignored).

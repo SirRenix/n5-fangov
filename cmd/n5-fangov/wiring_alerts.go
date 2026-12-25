@@ -70,6 +70,7 @@ type alertManager struct {
 	tmpl      web.TemplateStatus
 	now       func() time.Time
 	probe     func() (installed, current, writable bool, reason string)
+	queue     func() error  // may this process write the PVE queue (tests replace it)
 	testMu    sync.Mutex    // one synchronous test delivery at a time
 	testLimit time.Duration // bound of one test delivery
 }
@@ -81,10 +82,55 @@ const templateProbeEvery = 10 * time.Minute
 // HTTP write timeout (30 s).
 const testDeliveryLimit = 20 * time.Second
 
+// queueCheckEvery is how often the daemon looks whether it can write the PVE
+// notification queue (watchQueue).
+const queueCheckEvery = time.Hour
+
+// problem says why alerts over the transport in effect cannot leave this
+// process, "" when nothing is known. Proxmox VE 9.3 creates its queue
+// directory during the upgrade; the sandbox of a daemon started before that
+// has it read-only until a restart.
+func (m *alertManager) problem() string {
+	m.mu.Lock()
+	eff := m.effective
+	m.mu.Unlock()
+	if eff != alert.EffectivePVE {
+		return ""
+	}
+	if err := m.queue(); err != nil {
+		return fmt.Sprintf("the daemon cannot write to %s (%v): alerts are not delivered; after an upgrade of Proxmox VE run: systemctl restart %s", alert.QueuePath, err, unitName)
+	}
+	return ""
+}
+
+// watchQueue logs problem at the start and hourly when it changed.
+func (m *alertManager) watchQueue(ctx context.Context, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	last := ""
+	for {
+		p := m.problem()
+		switch {
+		case p == last:
+		case p != "":
+			m.logger.Printf("alerts: %s", p)
+		default:
+			m.logger.Printf("alerts: the PVE notification queue is writable again")
+		}
+		last = p
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
 // newAlertManager builds the sink chain for the [alert] section of cfg.
 // alertsFile "" keeps the history in memory only.
 func newAlertManager(cfgPath, alertsFile string, a config.Alert, pin func([]byte) []byte) *alertManager {
-	m := &alertManager{cfgPath: cfgPath, pin: pin, logger: log.Default(), now: time.Now, probe: alert.TemplateStatus, testLimit: testDeliveryLimit}
+	m := &alertManager{cfgPath: cfgPath, pin: pin, logger: log.Default(), now: time.Now, probe: alert.TemplateStatus, testLimit: testDeliveryLimit,
+		queue: func() error { return alert.QueueWritable(alert.QueuePath) }}
 	sink, eff := alert.NewForConfig(alertConfig(a), m.logger)
 	m.cur, m.effective = a, eff
 	m.sw = alert.NewSwappable(sink)
@@ -163,7 +209,7 @@ func (m *alertManager) Status() web.AlertStatus {
 	return web.AlertStatus{
 		Transport: cur.Transport, Effective: eff, MailTo: cur.MailTo,
 		WebhookURL: cur.WebhookURL, WebhookFormat: cur.WebhookFormat,
-		PVEAvailable: pve, MailAvailable: mail,
+		PVEAvailable: pve, MailAvailable: mail, Problem: m.problem(),
 		Template: m.templateStatus(),
 		Cooldown: cool, CooldownS: coolS,
 		Kinds: append([]web.AlertKind(nil), alertKinds...),
@@ -175,7 +221,7 @@ func (m *alertManager) Recent(n int) []web.AlertRecord {
 	recs := m.ring.Recent(n)
 	out := make([]web.AlertRecord, 0, len(recs))
 	for _, r := range recs {
-		out = append(out, web.AlertRecord{ID: r.ID, TS: r.TS, Kind: r.Kind, Msg: r.Msg, Error: r.Error, AckTS: r.AckTS, AckBy: r.AckBy})
+		out = append(out, web.AlertRecord{ID: r.ID, TS: r.TS, Kind: r.Kind, Msg: r.Msg, Error: r.Error, Attempts: r.Attempts, LastTS: r.LastTS, AckTS: r.AckTS, AckBy: r.AckBy})
 	}
 	return out
 }

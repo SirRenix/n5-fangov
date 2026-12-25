@@ -12,6 +12,53 @@ drove the 0.3.1 work is `docs/AUDIT.md` (code) and `docs/DESIGN-AUDIT.md`
 (dashboard); the reviews of the 0.4.0 redesign are referenced as `C01`… (code) and
 `D01`… (design), the findings of its release gate as `G1`…`G12`, in the 0.4.0 section.
 
+## [0.7.2] — 2026-12-26
+
+Bug fixes; no new functions. **Update if you use preset schedules and edit the config by
+hand**: a scheduled switch could overwrite an edit made while the daemon was stopped without
+keeping it. The other fixes concern rare cases: a clock that is set back, a password changed
+in the moment of a login, alerts that cannot be delivered. Curves, assist and the config
+format are unchanged.
+
+### Fixed
+
+- **A hand edit could be lost (BACKLOG #70).** An edit of `config.toml` made while the
+  daemon was stopped was noticed at the start but not stored; when a scheduled preset switch
+  was the next write, the edited text was gone. It is now kept as a config version.
+- **A login could undo a password change (BACKLOG #71).** Only with a password hash in the
+  old format (before 0.2): when the password was changed on the command line at the moment of
+  a login, the login's upgrade of the hash wrote the old password back. It now looks at the
+  file once more right before it writes, and leaves a changed one alone.
+- **Clock set back (BACKLOG #73).** After a step back the charts stood still until the old
+  time was reached again, or lost the present; the watchdog and the 30-minute cooldown of the
+  failure script were computed with the wrong time. The history now stays in order and drops
+  what was recorded ahead of the corrected time.
+- **Override below 60 on a disk channel (BACKLOG #74).** The limit was checked when the
+  override was set, not when a config change gave the channel a fixed stop duty afterwards. Such an override now ends
+  with the reload.
+- **Kernel check passed an unreadable module (BACKLOG #75).** A driver module that `modinfo`
+  cannot read counted as present. For a bootable kernel it is now reported like a missing one.
+- **Start before the driver (BACKLOG #78).** The unit was ordered after
+  `modules-load.d`, which no longer loads the driver; it now waits for udev, which does, for at most
+  10 s (`udevadm settle`). Until now the first start could fail and be repeated 5 s later.
+- **Failure alert with an outdated state (BACKLOG #80).** The failure script decided once
+  whether the daemon was back and repeated that text for up to three tries. Each try now
+  reports the state of its moment, and a daemon that dies again meanwhile is reported as down.
+- **Undeliverable alerts filled the list (BACKLOG #81).** Since 0.7.1 they are tried again
+  every few minutes, and every try was an entry of its own: within two hours they pushed all others out.
+  The tries of one alert are now one entry with their number and the time of the last one
+  (`attempts`, `last_ts` in `GET /api/alerts`).
+- **Notification queue not writable (BACKLOG #82).** A daemon that was running during the
+  upgrade to Proxmox VE 9.3 cannot deliver alerts until it is restarted, and nothing said so
+  before the first alert. The journal, the Alerts and Health pages, `check` and `alerts
+  status` now do (`problem` in `GET /api/alerts`).
+- **`serve --dry-run` next to the daemon (BACKLOG #62).** It wrote into the state and run
+  directories of the running daemon: the chart history could be overwritten and the socket
+  taken over. It now keeps its state in memory and in a temporary run directory, unless
+  `--run-dir` or `--state-dir` name one, does not open the log file, does not switch presets
+  by schedule (that rewrote the live config at every start) and has a certificate of its own.
+- The `temp` alert names the channel that is critical, not only the temperatures of all.
+
 ## [0.7.1] — 2026-12-25
 
 **Update if you run Proxmox VE 9.3 or later.** Its notifications go through a queue
@@ -1820,7 +1867,8 @@ of `v0.2.0`.
   security review `H1`–`H3`, `M1`–`M4`, `L1`–`L6` (Host header, CSRF, socket mode 0750,
   body limits, …).
 
-[Unreleased]: https://github.com/SirRenix/n5-fangov/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/SirRenix/n5-fangov/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/SirRenix/n5-fangov/releases/tag/v0.7.2
 [0.7.1]: https://github.com/SirRenix/n5-fangov/releases/tag/v0.7.1
 [0.7.0]: https://github.com/SirRenix/n5-fangov/releases/tag/v0.7.0
 [0.7.0-rc3]: https://github.com/SirRenix/n5-fangov/releases/tag/v0.7.0-rc3

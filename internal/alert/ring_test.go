@@ -3,6 +3,7 @@ package alert
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -56,7 +57,7 @@ func TestRing(t *testing.T) {
 		t.Errorf("overflow: %d oldest=%s", len(all), all[len(all)-1].Kind)
 	}
 	// delivery error passes through; the record is kept anyway
-	r3 := NewRing(&failSink{}, "", nil)
+	r3 := NewRing(&brokenSink{}, "", nil)
 	if err := r3.Send("test", "x"); err == nil || len(r3.Recent(0)) != 1 {
 		t.Errorf("failing sink: %v %v", err, r3.Recent(0))
 	}
@@ -222,4 +223,64 @@ func TestRingOnRecord(t *testing.T) {
 	if len(seen) != 2 || seen[0].ID != 1 || seen[1].Kind != "test" || seen[1].ID != 2 {
 		t.Fatalf("hook saw %+v", seen)
 	}
+}
+
+// brokenSink fails every delivery until ok is set.
+type brokenSink struct{ ok bool }
+
+func (f *brokenSink) Name() string         { return "fail" }
+func (f *brokenSink) Alert(kind, m string) { _ = f.Send(kind, m) }
+func (f *brokenSink) Send(string, string) error {
+	if f.ok {
+		return nil
+	}
+	return errors.New("read-only file system")
+}
+
+// TestRingContinuesFailedAlert: the tries of an alert that cannot be
+// delivered are one record with a count, so they do not push the older
+// records out and mark the event log once. Another text, a test alert, a
+// delivery, an acknowledgement and a long pause start a new record.
+func TestRingContinuesFailedAlert(t *testing.T) {
+	sink := &brokenSink{}
+	r := NewRing(sink, "", nil)
+	now := time.Unix(1_790_000_000, 0)
+	r.now = func() time.Time { return now }
+	marks := 0
+	r.SetOnRecord(func(Record) { marks++ })
+	r.Alert("stall", "hdd stalled")
+	for i := 0; i < 200; i++ {
+		now = now.Add(2 * time.Minute)
+		r.Alert("temp", fmt.Sprintf("cpu (pwm1) at %d.5 C, critical 88", 90+i%5))
+	}
+	recs := r.Recent(0)
+	if len(recs) != 2 || recs[1].Kind != "stall" || marks != 2 {
+		t.Fatalf("%d records, %d marks: %+v", len(recs), marks, recs)
+	}
+	m := recs[0]
+	if m.ID != 2 || m.Attempts != 200 || m.LastTS != now.Unix() || m.TS != now.Add(-199*2*time.Minute).Unix() || m.Msg != "cpu (pwm1) at 90.5 C, critical 88" || m.Error == "" {
+		t.Errorf("continued record: %+v", m)
+	}
+	if got := r.Last()["temp"]; got != now.Unix() {
+		t.Errorf("Last: %d, want the latest try %d", got, now.Unix())
+	}
+	n := 2
+	fresh := func(what, kind, msg string) {
+		t.Helper()
+		r.Alert(kind, msg)
+		if n++; len(r.Recent(0)) != n {
+			t.Fatalf("%s: %d records, want %d", what, len(r.Recent(0)), n)
+		}
+	}
+	fresh("another channel", "temp", "ssd (pwm2) at 90.5 C, critical 88")
+	fresh("test alert", "test", "x")
+	fresh("second test alert", "test", "x")
+	now = now.Add(retryWindow + time.Second)
+	fresh("after a long pause", "temp", "cpu (pwm1) at 91.5 C, critical 88")
+	r.AckUpTo(1<<62, "cli")
+	fresh("after an acknowledgement", "temp", "cpu (pwm1) at 91.5 C, critical 88")
+	sink.ok = true
+	fresh("delivered", "temp", "cpu (pwm1) at 91.5 C, critical 88")
+	sink.ok = false
+	fresh("failed after a delivery", "temp", "cpu (pwm1) at 91.5 C, critical 88")
 }

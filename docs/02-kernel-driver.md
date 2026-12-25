@@ -141,7 +141,8 @@ register dump that does not return within 5 s is abandoned.
 At boot udev loads the module through its DMI alias on every board in the driver's table;
 packages up to `0.2.1+sr1` also shipped `/usr/lib/modules-load.d/minisforum-n5-it5571.conf`,
 `0.2.1+sr2` drops it. To keep the module from loading, put
-`blacklist minisforum_n5_it5571` into `/etc/modprobe.d/`. The daemon's sandbox cannot load
+`blacklist minisforum_n5_it5571` into `/etc/modprobe.d/`. The daemon's unit waits up to
+10 s for udev to finish (`udevadm settle`), so its first start finds the driver. The daemon's sandbox cannot load
 modules itself. A file of the same name under `/etc/modprobe.d/` replaces the package's
 option file.
 
@@ -200,7 +201,7 @@ this:
    n5-fangov: fan driver module present for 2 kernel(s), version 0.2.1+sr1~rc2: 7.0.12-1-pve 7.0.14-20-pve
    ```
 
-   A missing module or an old build prints the kernel and
+   A missing or unreadable module (`modinfo` fails on it) or an old build prints the kernel and
    `reinstall the driver package: apt install --reinstall minisforum-n5-it5571-dkms`,
    and raises a `kernel` alert (30 min cooldown). Older kernels that are merely still
    installed get an `info only` line and no alert. The apt run never fails because of

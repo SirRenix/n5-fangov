@@ -38,6 +38,11 @@ inside its cooldown writes nothing (a start alert: `suppressed (last one … ago
 cooldown …)`). Test alerts skip the cooldown, are kept under the recent alerts like any other alert
 (open, with an id), and produce only the `sent via` line.
 
+With `pve-notify` in effect the daemon checks at start and every hour whether it can write
+the notification queue of Proxmox VE 9.3. If not, the journal says `alerts: the daemon cannot
+write to …`, and the Alerts page, the Health page, `n5-fangov check` and `n5-fangov alerts
+status` show it while the daemon runs. The remedy is `systemctl restart n5-fangov`.
+
 ## Transports
 
 ```toml
@@ -154,7 +159,7 @@ the routing in one place; the PVE stack has its own webhook and Gotify targets.
 | `start` | controller could not start, or the daemon started without its pwm writer lock (lock error other than a running `validate`/`test`) | see message; without the lock regulation runs | 30 min (start alert) |
 | `web` | TLS set-up failed, or the listener could not be opened for 2 minutes | TLS: dashboard disabled; listener: retried until it opens; regulation continues | 30 min (start alert) |
 | `tls` | `tls = "file"` pair unreadable | automatic certificate served, mode `auto (fallback from file)` | 30 min (start alert) |
-| `kernel` | DKMS module missing for a bootable kernel, or its version differs from the installed package (`check --after-update`) | printed on the apt output; nothing changes until the reboot | 30 min (own stamp) |
+| `kernel` | DKMS module missing or unreadable for a bootable kernel, or its version differs from the installed package (`check --after-update`) | printed on the apt output; nothing changes until the reboot | 30 min (own stamp) |
 | `restart` / `failed` | unit failed and came back / stayed down (onfailure unit) | — | 30 min (own stamp) |
 | `schedule` | a scheduled preset switch failed: preset missing or invalid, write or reload error ([Schedules](06-configuration.md#schedules)) | previous curves stay; retried at the next transition | 30 min (own stamp) |
 | `test` | *Send test alert*, `n5-fangov alerts test` | — | none; one at a time, 20 s bound |
@@ -163,7 +168,8 @@ the routing in one place; the PVE stack has its own webhook and Gotify targets.
 kind. Start alerts are cooled 30 minutes regardless; `kernel`, `restart`, `failed` and
 `schedule` are raised outside the controller and keep their own 30-minute stamps
 (`alert.<kind>` under `/run/n5-fangov/`). `restart` and `failed` come from
-`n5-fangov-onfailure.service` (three tries when the delivery fails): when the main unit fails, it reads
+`n5-fangov-onfailure.service` (three tries when the delivery fails, each reporting the state
+at that moment; a daemon that dies again after the `restart` report is reported as `failed`): when the main unit fails, it reads
 `Result`/`ExecMainStatus` and the status of the `ExecStartPre` (`check`) and
 `ExecStopPost` commands, waits 8 s and reports `restart` (daemon back) or `failed`
 (still down) with the real cause: a failed `check` is named as `start check failed:
@@ -188,9 +194,11 @@ sensor" — **it is not a hardware result**: it says nothing about whether the E
 
 ## The Alerts page and the transport section
 
-The **Alerts page** shows the effective transport, which tools the box has, the
-cooldown, every alert kind with its last delivery, and the recent alerts (the last 50,
-kept in `/var/lib/n5-fangov/alerts.json`). The transport form and the PVE template
+The **Alerts page** shows the effective transport (and why the daemon cannot
+deliver over it, when it knows), which tools the box has, the cooldown, every alert kind with its last delivery, and the recent alerts (the last 50,
+kept in `/var/lib/n5-fangov/alerts.json`). An alert that could not be delivered is tried
+again every few minutes while its cause lasts; the tries are one entry with their number and
+the time of the last one. The transport form and the PVE template
 card are **Settings → Alert transport** ([Dashboard](04-dashboard.md#alerts)).
 
 - **Save**: transport and its fields, written to the config file in place and
@@ -244,10 +252,10 @@ What is recorded (`by` names the cause: `user:<name>`, `token:<name>`, `schedule
 | Kind | When |
 |---|---|
 | `preset` | a preset applied from the dashboard, the API, the CLI or a schedule switch (`by` = `schedule`) |
-| `override` / `override-end` | manual duty set; back to the curve (a clear without an override records nothing) |
+| `override` / `override-end` | manual duty set; back to the curve (a clear without an override records nothing), also when a reload gives the channel a fixed stop duty and the override is below 60 |
 | `assist` | the assist switch of a channel, on or off |
 | `reload` | a config applied from the editor (`PUT /api/config`, also `n5-fangov import`) or a dashboard import; a preset apply is a `preset`, not a `reload` |
-| `alert` | every alert that went out (failed deliveries say *not delivered*), and the first one per kind and cooldown window that the cooldown **suppressed** (*suppressed by the cooldown*) |
+| `alert` | every alert that went out (failed deliveries say *not delivered*, once for the tries of one alert), and the first one per kind and cooldown window that the cooldown **suppressed** (*suppressed by the cooldown*) |
 | `critical` / `critical-end` | a channel reached its critical temperature; the first good reading below it ends it (a failed read does not) |
 | `ceiling` / `ceiling-end` | a channel entered the ceiling state; it left it (3 °C below) or a reload changed its sensor |
 | `failsafe` / `failsafe-end` | the write-error failsafe started; writes work again. The stop failsafe of `ExecStopPost` opens one too (*safe state after daemon end (…)*) |
@@ -263,7 +271,7 @@ critical and ceiling spans (*ended (daemon stopped)*); an override and the fails
 the stop stay open over the downtime. At start the daemon ends whatever the previous run
 left open (*ended (daemon started)*: after a kill, the stop failsafe), except an
 override it restored from its run file. `serve --dry-run` keeps its events in memory
-only: it may run next to the live daemon and must not touch its log.
+only ([Dry run](05-cli.md#dry-run-of-the-daemon)).
 
 Retention counts from the time of the event being written. A new event more than 7 days
 after the newest one (a long stop, or the clock stepped forward) or more than a day

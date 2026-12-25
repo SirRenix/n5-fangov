@@ -3,6 +3,7 @@ package alert
 import (
 	"context"
 	"errors"
+	"regexp"
 	"sort"
 	"sync"
 	"time"
@@ -20,14 +21,42 @@ const RingSize = 50
 // one ring in arrival order (kept across restarts); AckTS and AckBy are
 // set when the operator acknowledged the record (display only: delivery,
 // cooldown and failsafe do not look at them).
+//
+// An alert that cannot be delivered is tried again every few minutes. The
+// further failed tries continue the record of the first one: Attempts
+// counts them all (absent: one), LastTS and Error are the latest one's; TS
+// and Msg stay the first one's, because they identify the record between
+// rings sharing the file.
 type Record struct {
-	ID    uint64 `json:"id"`
-	TS    int64  `json:"ts"`
-	Kind  string `json:"kind"`
-	Msg   string `json:"msg"`
-	Error string `json:"error,omitempty"`
-	AckTS int64  `json:"ack_ts,omitempty"`
-	AckBy string `json:"ack_by,omitempty"`
+	ID       uint64 `json:"id"`
+	TS       int64  `json:"ts"`
+	Kind     string `json:"kind"`
+	Msg      string `json:"msg"`
+	Error    string `json:"error,omitempty"`
+	Attempts int    `json:"attempts,omitempty"`
+	LastTS   int64  `json:"last_ts,omitempty"`
+	AckTS    int64  `json:"ack_ts,omitempty"`
+	AckBy    string `json:"ack_by,omitempty"`
+}
+
+// retryWindow is how long after its last failed try a record is continued
+// by the next one; the callers retry after about 2 min.
+const retryWindow = 10 * time.Minute
+
+// number matches the readings and times in an alert text, not the digits of
+// a name (pwm3, nvme0n1).
+var number = regexp.MustCompile(`\b\d[\d.,:]*`)
+
+// last is the time of the record's latest try.
+func (r Record) last() int64 { return max(r.TS, r.LastTS) }
+
+// continuedBy reports whether rec is one more failed try of r: the same
+// alert (kind, and text but for its numbers), shortly after, r neither
+// delivered nor acknowledged. A test alert is always a record of its own.
+func (r Record) continuedBy(rec Record) bool {
+	age := rec.TS - r.last()
+	return r.Error != "" && rec.Error != "" && r.AckTS == 0 && r.Kind != "test" &&
+		age >= 0 && age <= int64(retryWindow/time.Second)
 }
 
 // Ring wraps a Sink and records every alert that passes through it —
@@ -70,8 +99,8 @@ func NewRing(inner Sink, path string, logger Logger) *Ring {
 }
 
 // SetOnRecord installs fn, called with every new record after it is stored
-// (outside the ring's lock; the event log marks alerts with it). Set it
-// before the ring is used.
+// (outside the ring's lock; the event log marks alerts with it), not for a
+// further failed try of a record. Set it before the ring is used.
 func (r *Ring) SetOnRecord(fn func(Record)) { r.onRecord = fn }
 
 // Name is the wrapped sink's name.
@@ -132,40 +161,59 @@ func (r *Ring) Recent(n int) []Record {
 	return out
 }
 
-// Last returns the newest record's timestamp per kind.
+// Last returns the time of the newest record (its latest try) per kind.
 func (r *Ring) Last() map[string]int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.refreshLocked()
 	out := map[string]int64{}
 	for _, rec := range r.recs {
-		if rec.TS > out[rec.Kind] {
-			out[rec.Kind] = rec.TS
-		}
+		out[rec.Kind] = max(out[rec.Kind], rec.last())
 	}
 	return out
 }
 
 func (r *Ring) record(rec Record) {
-	rec = r.store(rec)
-	if r.onRecord != nil {
+	rec, added := r.store(rec)
+	if added && r.onRecord != nil {
 		r.onRecord(rec)
 	}
 }
 
-// store numbers rec and writes it under the file lock (read, merge, write).
-func (r *Ring) store(rec Record) Record {
+// store writes rec under the file lock (read, merge, write): as a new
+// record with the next ID, or as one more try of the record it continues
+// (added false).
+func (r *Ring) store(rec Record) (stored Record, added bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	unlock := r.file.Lock()
 	defer unlock()
 	r.mergeFileLocked()
+	if m := r.sameAlertLocked(rec); m != nil && m.continuedBy(rec) {
+		m.Attempts = max(m.Attempts, 1) + 1
+		m.LastTS, m.Error = rec.TS, rec.Error
+		r.file.Write(r.recs)
+		return *m, false
+	}
 	r.lastID++
 	rec.ID = r.lastID
 	r.recs = append(r.recs, rec)
 	r.trimLocked()
 	r.file.Write(r.recs)
-	return rec
+	return rec, true
+}
+
+// sameAlertLocked is the newest record of rec's kind whose text differs in
+// numbers at most (a reading, a duration); nil without one. Caller holds
+// r.mu.
+func (r *Ring) sameAlertLocked(rec Record) *Record {
+	text := number.ReplaceAllString(rec.Msg, "#")
+	for i := len(r.recs) - 1; i >= 0; i-- {
+		if m := &r.recs[i]; m.Kind == rec.Kind && number.ReplaceAllString(m.Msg, "#") == text {
+			return m
+		}
+	}
+	return nil
 }
 
 // trimLocked keeps the newest RingSize records. Caller holds r.mu.
@@ -205,7 +253,8 @@ func (r *Ring) mergeFileLocked() {
 // mergeRecords joins the memory records and the file records by ID:
 //   - a file record whose ID memory does not hold is taken over;
 //   - the same ID with the same ts, kind and message is one record, and an
-//     acknowledgement on either side is kept (it only ever gets set);
+//     acknowledgement on either side is kept (it only ever gets set), as is
+//     the higher count of tries with its time and error;
 //   - the same ID with other content (left behind by the #54 overwrite)
 //     keeps the memory record of the ring that merges; the file record
 //     gets a new ID after the highest, unless a full ring holds only newer
@@ -230,7 +279,10 @@ func mergeRecords(mem, file []Record, last uint64) ([]Record, uint64) {
 		byKey[key{rec.TS, rec.Kind, rec.Msg}] = i
 		last = max(last, rec.ID)
 	}
-	keepAck := func(m *Record, f Record) {
+	join := func(m *Record, f Record) {
+		if f.Attempts > m.Attempts {
+			m.Attempts, m.LastTS, m.Error = f.Attempts, f.LastTS, f.Error
+		}
 		if m.AckTS == 0 && f.AckTS != 0 {
 			m.AckTS, m.AckBy = f.AckTS, f.AckBy
 		}
@@ -239,7 +291,7 @@ func mergeRecords(mem, file []Record, last uint64) ([]Record, uint64) {
 	for _, f := range file {
 		if f.ID == 0 {
 			if i, ok := byKey[key{f.TS, f.Kind, f.Msg}]; ok {
-				keepAck(&out[i], f)
+				join(&out[i], f)
 			} else {
 				renumber = append(renumber, f)
 			}
@@ -254,12 +306,12 @@ func mergeRecords(mem, file []Record, last uint64) ([]Record, uint64) {
 		}
 		m := &out[i]
 		if m.TS == f.TS && m.Kind == f.Kind && m.Msg == f.Msg {
-			keepAck(m, f)
+			join(m, f)
 			continue
 		}
 		// already renumbered by an earlier merge whose write failed
 		if j, ok := byKey[key{f.TS, f.Kind, f.Msg}]; ok {
-			keepAck(&out[j], f)
+			join(&out[j], f)
 			continue
 		}
 		renumber = append(renumber, f)

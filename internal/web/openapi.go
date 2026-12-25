@@ -601,6 +601,7 @@ func openAPISchemas() map[string]any {
 			"webhook_format": strEnum("webhook body", "json", "text"),
 			"pve_available":  boolean("PVE::Notify and perl present"),
 			"mail_available": boolean("mail(1) present"),
+			"problem":        str("why the daemon cannot deliver over the transport in effect; absent when nothing is known"),
 			"template": object("PVE notification template state", nil, map[string]any{
 				"installed": boolean(""), "current": boolean(""), "writable": boolean(""), "path": str(""), "reason": str(""),
 			}),
@@ -610,6 +611,7 @@ func openAPISchemas() map[string]any {
 			"last":       tsMap("last delivery per kind (unix seconds)", integer("")),
 			"recent": arrayOf(object("", nil, map[string]any{
 				"id": integer("record id, increasing with arrival, kept across restarts"), "ts": integer(""), "kind": str(""), "msg": str(""), "error": str("delivery failure, absent when delivered"),
+				"attempts": integer("tries of an alert that could not be delivered; absent after a single one"), "last_ts": integer("time of the latest try (unix seconds), absent after a single one"),
 				"ack_ts": integer("acknowledged at (unix seconds), absent while open"), "ack_by": str("user:<name>, token:<name> or cli; absent while open"),
 			})),
 			"open": integer("records not acknowledged"),

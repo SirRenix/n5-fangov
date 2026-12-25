@@ -9,7 +9,8 @@
 // write was edited by hand: the daemon's text is stored with the reason
 // External (it was replaced by the hand edit), and before a write the hand
 // edit itself is stored with the author and reason of that write — so a
-// hand edit can be undone too.
+// hand edit can be undone too. One found at start is stored with the next
+// write, a quiet one (the scheduler) included.
 //
 // Layout: <dir>/NNNN.toml (the whole text, comments included),
 // <dir>/index.json and <dir>/current.toml; files 0600, the directory 0700.
@@ -56,10 +57,12 @@ type Version struct {
 	SHA    string `json:"sha256"`
 }
 
-// index is index.json: the versions oldest first and the next id.
+// index is index.json: the versions oldest first, the next id, and the
+// hash of a hand edit found at start that no version holds yet.
 type index struct {
 	Next     int       `json:"next"`
 	Versions []Version `json:"versions"`
+	HandEdit string    `json:"hand_edit,omitempty"`
 }
 
 // Store is the version directory. The zero value is not usable; Open.
@@ -208,25 +211,37 @@ func (s *Store) commit(ix index, drop []int) error {
 	return nil
 }
 
-// handEdit stores the text the daemon last wrote as External when the file
-// (pre) differs from it. Called with s.mu held; reports whether it did.
-func (s *Store) handEdit(ix *index, pre []byte, drop *[]int) bool {
+// handEdit looks whether the file text pre is one the daemon did not
+// write: it differs from the known text, or there is none to compare with
+// (first start, an unreadable copy). The known text a hand edit replaced is
+// stored as External. ok is false when that failed: the known text must
+// then stay the known one. Called with s.mu held.
+func (s *Store) handEdit(ix *index, pre []byte, drop *[]int) (edited, ok bool) {
 	known, err := os.ReadFile(s.known())
-	if err != nil || bytes.Equal(known, pre) {
-		return false
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			s.fail("current", err)
+		}
+		return true, true
+	}
+	if bytes.Equal(known, pre) {
+		return false, true
 	}
 	_, d, err := s.add(ix, known, "", External)
 	if err != nil {
 		s.fail("store", err)
-		return true
+		return true, false
 	}
 	*drop = append(*drop, d...)
-	return true
+	return true, true
 }
 
 // Start compares the file at path with the text the daemon last wrote; a
 // hand edit stores the replaced text as External. Then the file is the
-// known text. A missing file records nothing.
+// known text, and the index remembers that nobody has stored it yet
+// (index.HandEdit), so the next write stores it even when that write is
+// quiet. A failure leaves the known text as it is: the edit is still
+// recognised at the next start or write. A missing file records nothing.
 func (s *Store) Start(path string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -240,9 +255,15 @@ func (s *Store) Start(path string) {
 		return
 	}
 	var drop []int
-	if s.handEdit(&ix, raw, &drop) {
+	edited, ok := s.handEdit(&ix, raw, &drop)
+	if !ok {
+		return
+	}
+	if edited {
+		ix.HandEdit = Sum(raw)
 		if err := s.commit(ix, drop); err != nil {
 			s.fail("index", err)
+			return
 		}
 	}
 	s.remember(raw)
@@ -252,8 +273,9 @@ func (s *Store) Start(path string) {
 // the id of the version holding that text (a new one, or the newest when
 // it already holds it; 0: quiet, or it could not be stored). A hand edit since the last
 // daemon write is stored first (see the package comment). quiet stores the
-// text only after a hand edit (the scheduler's preset switch: it recurs
-// daily and would fill the ring, but a hand edit must stay undoable).
+// text only when it is a hand edit, made since the last write or found at
+// start (the scheduler's preset switch: it recurs daily and would fill the
+// ring, but a hand edit must stay undoable).
 func (s *Store) Before(path, by, reason string, quiet bool) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -270,7 +292,7 @@ func (s *Store) Before(path, by, reason string, quiet bool) int {
 		return 0
 	}
 	var drop []int
-	if s.handEdit(&ix, pre, &drop) {
+	if edited, _ := s.handEdit(&ix, pre, &drop); edited || ix.HandEdit == Sum(pre) {
 		quiet = false
 	}
 	id := 0
@@ -279,6 +301,8 @@ func (s *Store) Before(path, by, reason string, quiet bool) int {
 		if id, d, err = s.add(&ix, pre, by, reason); err != nil {
 			s.fail("store", err)
 			id = 0
+		} else {
+			ix.HandEdit = ""
 		}
 		drop = append(drop, d...)
 	}

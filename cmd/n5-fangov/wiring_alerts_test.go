@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -432,3 +433,61 @@ func TestAlertStatusCooldownSeconds(t *testing.T) {
 		t.Errorf("online: %q %d", st.Cooldown, st.CooldownS)
 	}
 }
+
+// TestAlertQueueProblem: a PVE queue the daemon cannot write is reported by
+// the status, as a warning on the check's alerts line and once per change in
+// the journal; another transport does not look at it.
+func TestAlertQueueProblem(t *testing.T) {
+	m := newAlertManager(filepath.Join(t.TempDir(), "config.toml"), "", config.Alert{Transport: "log", MailTo: "root"}, nil)
+	logs := make(chan string, 10)
+	m.logger = log.New(chanWriter(logs), "", 0)
+	var broken atomic.Bool
+	broken.Store(true)
+	looked := make(chan struct{}, 100)
+	m.queue = func() error {
+		defer func() {
+			select {
+			case looked <- struct{}{}:
+			default:
+			}
+		}()
+		if broken.Load() {
+			return errors.New("read-only file system")
+		}
+		return nil
+	}
+	if p := m.Status().Problem; p != "" {
+		t.Errorf("transport log: %q", p)
+	}
+	m.effective = alert.EffectivePVE
+	p := m.Status().Problem
+	if !strings.Contains(p, alert.QueuePath) || !strings.Contains(p, "read-only file system") || !strings.Contains(p, "systemctl restart n5-fangov") {
+		t.Errorf("problem %q", p)
+	}
+	res := withAlertProblem([]checkResult{{ok: true, name: "web"}, {ok: true, name: "alerts", detail: "transport auto"}}, p)
+	if !res[0].ok || res[1].ok || !res[1].advisory || res[1].detail != p {
+		t.Errorf("check lines: %+v", res)
+	}
+	if res := withAlertProblem([]checkResult{{ok: true, name: "alerts"}}, ""); !res[0].ok {
+		t.Errorf("no problem: %+v", res)
+	}
+	<-looked
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); m.watchQueue(ctx, time.Millisecond) }()
+	for i := 0; i < 5; i++ {
+		<-looked
+	}
+	broken.Store(false)
+	first, second := <-logs, <-logs
+	cancel()
+	<-done
+	if !strings.Contains(first, "cannot write") || !strings.Contains(second, "writable again") || len(logs) != 0 {
+		t.Errorf("journal: %q, %q, %d more", first, second, len(logs))
+	}
+}
+
+// chanWriter sends every write as one string.
+type chanWriter chan string
+
+func (c chanWriter) Write(b []byte) (int, error) { c <- string(b); return len(b), nil }

@@ -15,76 +15,92 @@ mkdir -p "$RUN"
 # last run did not succeed, as "<argv> (exited with code N)" or "<argv>
 # (killed by signal N/NAME)"; empty when all succeeded or none ran. systemctl
 # prints one "{ path=... ; argv[]=... ; ... ; code=exited ; status=1 }" per
-# command.
+# command; one marked "-" in the unit (ignore_errors=yes) is never the cause.
 failed_cmd() {
     systemctl show -p "$1" --value "$UNIT" 2>/dev/null | sed -n \
+        -e '/ignore_errors=yes/d' \
         -e 's/.*argv\[\]=\([^;]*\) ;.*code=exited ; status=\([1-9][0-9]*\).*/\1 (exited with code \2)/p' \
         -e 's/.*argv\[\]=\([^;]*\) ;.*code=\(killed\|dumped\) ; status=\([0-9A-Z/]*\).*/\1 (\2 by signal \3)/p' | head -n 1
 }
 
-# Read the cause IMMEDIATELY: after the restart, Result reflects the new process.
-result="$(systemctl show -p Result --value "$UNIT" 2>/dev/null)"
-code="$(systemctl show -p ExecMainCode --value "$UNIT" 2>/dev/null)"
-status="$(systemctl show -p ExecMainStatus --value "$UNIT" 2>/dev/null)"
-# Result=exit-code also covers a failed ExecStartPre (n5-fangov check): the
-# main process then never ran and ExecMainStatus says 0 (maintenance window
-# 1, 2026-10-17: "process exited with code 0" for a check that exited 1).
-pre_fail="$(failed_cmd ExecStartPre)"
-post_fail="$(failed_cmd ExecStopPost)"
-sleep 8    # RestartSec=5: the restart has begun by now
-# The restarted unit is "activating" while ExecStartPre (check) and the
-# first cycle run (READY=1 waits for it, up to 2x interval + 5 s). Poll up
-# to 25 s until systemd has a verdict; "activating" at the end still means
-# a restart is in progress, not a dead daemon.
-active="$(systemctl is-active "$UNIT" 2>/dev/null)"
-waited=0
-while [[ "$active" == "activating" || "$active" == "reloading" || "$active" == "deactivating" ]] && (( waited < 25 )); do
-    sleep 1; waited=$((waited + 1))
+# read_cause: why the unit failed, as text in $why.
+read_cause() {
+    local result code status pre_fail post_fail
+    result="$(systemctl show -p Result --value "$UNIT" 2>/dev/null)"
+    code="$(systemctl show -p ExecMainCode --value "$UNIT" 2>/dev/null)"
+    status="$(systemctl show -p ExecMainStatus --value "$UNIT" 2>/dev/null)"
+    # Result=exit-code also covers a failed ExecStartPre (n5-fangov check): the
+    # main process then never ran and ExecMainStatus says 0 (maintenance window
+    # 1, 2026-10-17: "process exited with code 0" for a check that exited 1).
+    pre_fail="$(failed_cmd ExecStartPre)"
+    post_fail="$(failed_cmd ExecStopPost)"
+    case "$result" in
+        watchdog)        why="watchdog: the loop did not answer for 60 s (hung sensor read?)";;
+        signal)          why="process ended by signal (status $status, e.g. kill/OOM)";;
+        exit-code)
+            if [[ -n "$pre_fail" ]]; then
+                why="start check failed: ExecStartPre $pre_fail; the daemon was not started (see n5-fangov check)"
+            elif [[ "$status" != "0" && -n "$status" ]]; then
+                why="process exited with code $status"
+            elif [[ -n "$post_fail" ]]; then
+                why="ExecStopPost $post_fail (failsafe)"
+            else
+                why="result 'exit-code' (main process code $code, status $status)"
+            fi;;
+        start-limit-hit) why="start limit reached: 5 failed starts within 5 min";;
+        *)               why="result '$result' (code $code, status $status)";;
+    esac
+}
+
+# look: the unit's state in $active. A restarted unit is "activating" while
+# ExecStartPre (check) and the first cycle run (READY=1 waits for it, up to
+# 2x interval + 5 s). Poll up to 25 s until systemd has a verdict;
+# "activating" at the end still means a restart is in progress, not a dead
+# daemon.
+look() {
     active="$(systemctl is-active "$UNIT" 2>/dev/null)"
-done
-nrest="$(systemctl show -p NRestarts --value "$UNIT" 2>/dev/null)"
+    waited=0
+    while [[ "$active" == "activating" || "$active" == "reloading" || "$active" == "deactivating" ]] && (( waited < 25 )); do
+        sleep 1; waited=$((waited + 1))
+        active="$(systemctl is-active "$UNIT" 2>/dev/null)"
+    done
+}
 
-case "$result" in
-    watchdog)        why="watchdog: the loop did not answer for 60 s (hung sensor read?)";;
-    signal)          why="process ended by signal (status $status, e.g. kill/OOM)";;
-    exit-code)
-        if [[ -n "$pre_fail" ]]; then
-            why="start check failed: ExecStartPre ${pre_fail}; the daemon was not started (see n5-fangov check)"
-        elif [[ "$status" != "0" && -n "$status" ]]; then
-            why="process exited with code $status"
-        elif [[ -n "$post_fail" ]]; then
-            why="ExecStopPost ${post_fail} (failsafe)"
-        else
-            why="result 'exit-code' (main process code $code, status $status)"
-        fi;;
-    start-limit-hit) why="start limit reached: 5 failed starts within 5 min";;
-    *)               why="result '$result' (code $code, status $status)";;
-esac
-
-# Advisory: on the N5 Pro the EC driver comes from DKMS; a kernel update
-# without a rebuild is the most likely reason for a failed start.
-dk=""
-if command -v dkms >/dev/null 2>&1 && dkms status minisforum-n5-it5571 2>/dev/null | grep -q .; then
-    if dkms status minisforum-n5-it5571 2>/dev/null | grep -q "$(uname -r).*installed"; then
-        dk="DKMS minisforum-n5-it5571 for $(uname -r): installed"
-    else
-        dk="DKMS minisforum-n5-it5571 for $(uname -r): MISSING (kernel update without rebuild?)"
+# compose: the alert type and text for $active and $why.
+compose() {
+    local nrest dk now=""
+    nrest="$(systemctl show -p NRestarts --value "$UNIT" 2>/dev/null)"
+    if [[ "$active" == "active" ]]; then
+        now="daemon running again. Check: n5-fangov status; n5-fangov log 50"
+    elif [[ "$active" == "inactive" && "$typ" == "restart" ]]; then
+        now="stopped since the restart (systemctl stop), fans in the safe state"
     fi
-fi
-
-if [[ "$active" == "active" ]]; then
-    typ="restart"
-    msg="n5-fangov was down and has been restarted automatically (restart no. $nrest).
+    if [[ -n "$now" ]]; then
+        typ="restart"
+        msg="n5-fangov was down and has been restarted automatically (restart no. $nrest).
 Cause: $why
 Meanwhile the failsafe was active (channels in their configured safe state).
-Now: daemon running again. Check: n5-fangov status; n5-fangov log 50"
-elif [[ "$active" == "activating" ]]; then
-    typ="restart"
-    msg="n5-fangov was down; the automatic restart (no. $nrest) is still in progress after $((8 + waited)) s (unit 'activating': self-check or first cycle).
+Now: $now"
+        return
+    fi
+    if [[ "$active" == "activating" ]]; then
+        typ="restart"
+        msg="n5-fangov was down; the automatic restart (no. $nrest) is still in progress (unit 'activating': self-check or first cycle).
 Cause: $why
 Meanwhile the failsafe was active (channels in their configured safe state).
 Check in a minute: systemctl status n5-fangov; n5-fangov status; n5-fangov log 50"
-else
+        return
+    fi
+    # Advisory: on the N5 Pro the EC driver comes from DKMS; a kernel update
+    # without a rebuild is the most likely reason for a failed start.
+    dk=""
+    if command -v dkms >/dev/null 2>&1 && dkms status minisforum-n5-it5571 2>/dev/null | grep -q .; then
+        if dkms status minisforum-n5-it5571 2>/dev/null | grep -q "$(uname -r).*installed"; then
+            dk="DKMS minisforum-n5-it5571 for $(uname -r): installed"
+        else
+            dk="DKMS minisforum-n5-it5571 for $(uname -r): MISSING (kernel update without rebuild?)"
+        fi
+    fi
     typ="failed"
     msg="n5-fangov is DOWN and is NOT running any more.
 Cause: $why
@@ -92,29 +108,66 @@ ${dk:+$dk
 }Fans: channels in their configured safe state (failsafe), no regulation.
 Fix: systemctl status n5-fangov; n5-fangov check; journalctl -u n5-fangov -n 50
      systemctl reset-failed n5-fangov && systemctl start n5-fangov"
-fi
+}
 
-now=$(date +%s); stamp=0
-[[ -r "$RUN/alert.$typ" ]] && stamp=$(<"$RUN/alert.$typ")
-if (( now - stamp < COOLDOWN )); then
-    logger -t n5-fangov-onfailure "[$typ] suppressed (cooldown): $why"
-    exit 0
-fi
-logger -t n5-fangov-onfailure "[$typ] $why"
-sent=0
-if [[ -x "$BIN" ]]; then
-    # `alert` exits 1 when the transport reports a failure (no network yet at
-    # boot, notification stack not up): three tries, 30 s apart
+# cooling: an alert of type $typ went out less than COOLDOWN ago. A stamp
+# ahead of the present (the clock was set back) or without a number counts
+# as none.
+cooling() {
+    local now stamp=0
+    now=$(date +%s)
+    [[ -r "$RUN/alert.$typ" ]] && stamp=$(<"$RUN/alert.$typ")
+    [[ "$stamp" =~ ^[0-9]+$ ]] || stamp=0
+    stamp=$((10#$stamp))
+    (( now >= stamp && now - stamp < COOLDOWN ))
+}
+
+# report: send the alert for the state as it is. "n5-fangov alert" exits 1
+# when the transport reports a failure (no network yet at boot, notification
+# stack not up): three tries, 30 s apart, each with the state of that moment,
+# because the unit can die or come back in between.
+report() {
+    local try
     for try in 1 2 3; do
-        if timeout 45 "$BIN" alert "$typ" "$msg"; then sent=1; break; fi
+        if (( try > 1 )); then
+            sleep 30
+            look
+            # down for good since the last look: Result names this failure
+            [[ "$active" == "failed" ]] && read_cause
+        fi
+        compose
+        if cooling; then
+            logger -t n5-fangov-onfailure "[$typ] suppressed (cooldown): $why"
+            return
+        fi
+        logger -t n5-fangov-onfailure "[$typ] $why"
+        if [[ ! -x "$BIN" ]]; then
+            logger -t n5-fangov-onfailure "$BIN missing, alert not sent: $msg"
+            return
+        fi
+        if timeout 45 "$BIN" alert "$typ" "$msg"; then
+            # Stamp AFTER sending so the alert package's own cooldown (if
+            # file-based) does not see a fresh stamp and suppress this very
+            # alert. No stamp for an alert that did not go out: the next
+            # failure reports again.
+            date +%s > "$RUN/alert.$typ"
+            return
+        fi
         logger -t n5-fangov-onfailure "n5-fangov alert failed (try $try of 3)"
-        (( try < 3 )) && sleep 30
     done
-else
-    logger -t n5-fangov-onfailure "$BIN missing, alert not sent: $msg"
+}
+
+typ=""     # nothing reported yet
+# Read the cause IMMEDIATELY: after the restart, Result reflects the new process.
+read_cause
+sleep 8    # RestartSec=5: the restart has begun by now
+look
+report
+# systemd does not start this unit again while it runs: a failure of the
+# daemon during the tries above has no run of its own, so look once more.
+if [[ "$typ" == "restart" && "$(systemctl is-active "$UNIT" 2>/dev/null)" == "failed" ]]; then
+    active="failed"
+    read_cause
+    report
 fi
-# Stamp AFTER sending so the alert package's own cooldown (if file-based) does not
-# see a fresh stamp and suppress this very alert. No stamp for an alert that
-# did not go out: the next failure reports again.
-(( sent )) && echo "$now" > "$RUN/alert.$typ"
 exit 0

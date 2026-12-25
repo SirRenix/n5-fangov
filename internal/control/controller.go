@@ -335,9 +335,9 @@ type Controller struct {
 	// previewing: a curve preview runs (Preview, one at a time)
 	previewing atomic.Bool
 
-	// lastCycle is the unix-nanosecond time at which the last cycle
-	// finished (0 before the first); see LastCycle.
-	lastCycle atomic.Int64
+	// lastCycle is when the last cycle finished (nil before the first),
+	// with its monotonic reading; see LastCycle.
+	lastCycle atomic.Pointer[time.Time]
 
 	// loop-only state (touched by the Run goroutine only)
 	n        int
@@ -595,13 +595,14 @@ func (c *Controller) Config() config.Config {
 // cycle finished, or the zero time before the first one. serve uses it as
 // the liveness signal for its independent watchdog pings: they continue
 // only while cycles keep finishing, so a stuck loop still trips the
-// systemd watchdog. Lock-free, safe while the loop holds its mutexes.
+// systemd watchdog. The time keeps its monotonic reading, so setting the
+// clock neither silences the pings of a live loop nor hides a stuck one.
+// Lock-free, safe while the loop holds its mutexes.
 func (c *Controller) LastCycle() time.Time {
-	ns := c.lastCycle.Load()
-	if ns == 0 {
-		return time.Time{}
+	if t := c.lastCycle.Load(); t != nil {
+		return *t
 	}
-	return time.Unix(0, ns)
+	return time.Time{}
 }
 
 // Interval returns the active regulation interval.
@@ -898,7 +899,7 @@ func (c *Controller) readSensors(cs *cycleState) {
 func (c *Controller) computeTargets(cs *cycleState) {
 	chans, ovr := cs.chans, cs.ovr
 	crit := false
-	var critParts []string
+	var critNames, critParts []string
 	now := c.opts.Now()
 	for _, ch := range chans {
 		if !ch.tempOK {
@@ -928,11 +929,14 @@ func (c *Controller) computeTargets(cs *cycleState) {
 			ch.critOn = false
 			c.event(events.CriticalEnd, ch.cfg.Name, fmt.Sprintf("%s below critical (%s)", ch.cfg.Name, fmtTemp(ch.temp)))
 		}
+		if chCrit {
+			critNames = append(critNames, ch.cfg.Name)
+		}
 		critParts = append(critParts, fmt.Sprintf("%s=%s", ch.cfg.Name, fmtTemp(ch.temp)))
 		c.applyCeiling(ch, cs.d, cs.early)
 	}
 	if crit {
-		c.raise("temp", "critical temperature reached: "+strings.Join(critParts, " ")+" -> 255")
+		c.raise("temp", "critical temperature reached on "+strings.Join(critNames, ", ")+": "+strings.Join(critParts, " ")+" -> 255")
 	}
 	if cs.panic {
 		applyPanic(chans)
@@ -1397,7 +1401,7 @@ func (c *Controller) finishCycle(chans []*channel, extra, watched map[string]flo
 	c.mu.Unlock()
 	c.writeState(snap)
 	c.n++
-	c.lastCycle.Store(now.UnixNano())
+	c.lastCycle.Store(&now)
 	line := c.statusLine(chans)
 	c.opts.Status(string(status) + ": " + line)
 	if d.LogEvery > 0 && (c.n-1)%d.LogEvery == 0 {
@@ -1988,6 +1992,7 @@ func (c *Controller) applyPendingLocked() {
 	if firstSensorChanged {
 		c.haveRaw, c.sameRaw = false, 0
 	}
+	c.dropLowOverrides()
 	if !sameStrings(cfg.Dashboard.Sensors, old.Dashboard.Sensors) {
 		c.watchDirty = true
 	}
@@ -1995,6 +2000,25 @@ func (c *Controller) applyPendingLocked() {
 		c.hist.SetInterval(cfg.Daemon.Interval)
 	}
 	c.log.Printf("config applied")
+}
+
+// dropLowOverrides ends the manual overrides the new config no longer
+// allows: a reload can turn a channel into one that must not run below
+// MinHDDOverride (a fixed stop duty). SetOverride and loadOverrides refuse
+// such a value, so the channel goes back to its curve. Called with c.mu
+// held, after the swap.
+func (c *Controller) dropLowOverrides() {
+	for _, ch := range c.chans {
+		name := ch.cfg.Name
+		duty, set := c.overrides[name]
+		if !set || duty >= MinHDDOverride || !c.hddLike(ch.cfg) {
+			continue
+		}
+		delete(c.overrides, name)
+		c.log.Printf("%s: manual override %d ended: the new config requires at least %d, back to curve", name, duty, MinHDDOverride)
+		c.removeRunFile("override."+name, name+": override file")
+		c.event(events.OverrideEnd, name, fmt.Sprintf("%s manual %d ended (below the minimum %d of the new config)", name, duty, MinHDDOverride))
+	}
 }
 
 // chanUpdate is one channel's pending config swap (applyPendingLocked).

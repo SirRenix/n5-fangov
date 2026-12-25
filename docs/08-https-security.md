@@ -360,7 +360,8 @@ A reverse proxy (Caddy, nginx, the PVE proxy) terminating TLS in front of
 
 The unit runs sandboxed (`deploy/n5-fangov.service`). The list is the contract; verify
 on real hardware after every change, because `/sys` writes are what most sandboxes
-forbid. `make verify-deploy` checks the units ([Build](11-development.md#build)).
+forbid. One command runs outside it, before the daemon: `udevadm settle` (`+` in
+`ExecStartPre`), which only waits for udev. `make verify-deploy` checks the units ([Build](11-development.md#build)).
 
 | Setting | Effect |
 |---|---|
@@ -370,8 +371,8 @@ forbid. `make verify-deploy` checks the units ([Build](11-development.md#build))
 | `ProtectHome=yes`, `PrivateTmp=yes`, `PrivateDevices=yes`, `ProtectControlGroups=yes` | no access to home, private /tmp, no physical devices in /dev, cgroups read-only |
 | `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`, `RestrictNamespaces=yes` | socket, TCP/HTTP(S), netlink for the interface list (the fallback when the TLS certificate needs the box's addresses), nothing else |
 | `MemoryDenyWriteExecute=yes`, `SystemCallArchitectures=native`, `SystemCallFilter=@system-service` | no JIT/exec tricks, native syscalls only, no module loading |
-| `CapabilityBoundingSet=` (empty) | the daemon runs as uid 0 but holds no capability: it never loads modules (modules-load.d does), never chowns; root's own files and the root-owned sysfs attributes need none |
-| `UMask=0077`, `LogsDirectory=n5-fangov` (`0750`), `RuntimeDirectory=n5-fangov` (`0750`), `StateDirectory=n5-fangov` (`0700`) | files private by default; `/var/lib/n5-fangov` holds `sessions.json` and `tokens.json` (hashed secrets, hence 0700), `alerts.json`, `history.json` and `events.json` (all 0600). `serve --state-dir DIR` / `N5FANGOV_STATE_DIR` move it; an unwritable one is logged once and the daemon runs without persistence |
+| `CapabilityBoundingSet=` (empty) | the daemon runs as uid 0 but holds no capability: it never loads modules (udev does), never chowns; root's own files and the root-owned sysfs attributes need none |
+| `UMask=0077`, `LogsDirectory=n5-fangov` (`0750`), `RuntimeDirectory=n5-fangov` (`0750`), `StateDirectory=n5-fangov` (`0700`) | files private by default; `/var/lib/n5-fangov` holds `sessions.json` and `tokens.json` (hashed secrets, hence 0700), `alerts.json`, `history.json` and `events.json` (all 0600). `serve --state-dir DIR` / `N5FANGOV_STATE_DIR` move it (a dry run takes only the flag); an unwritable one is logged once and the daemon runs without persistence |
 
 ## Alert delivery under the sandbox
 
@@ -381,7 +382,8 @@ mail server itself. Since 9.3 it only stores the message in
 `/var/lib/pve-manager/notifications/queue`, and `pve-notify-worker` sends it outside this
 sandbox. n5-fangov then sees whether the message was stored, not whether it was sent:
 `journalctl -u pve-notify-worker`. The queue is writable for the daemon since 0.7.1, when
-it existed at the daemon's start; after the upgrade to 9.3 restart the daemon. The `mail(1)`/sendmail path on non-PVE hosts, and a PVE *sendmail* target,
+it existed at the daemon's start; after the upgrade to 9.3 restart the daemon. Until then the
+daemon reports the queue as not writable ([Alerts](07-alerts.md)). The `mail(1)`/sendmail path on non-PVE hosts, and a PVE *sendmail* target,
 hand the message to postfix's `postdrop`, which writes into
 `/var/spool/postfix/maildrop`. That directory is in `ReadWritePaths`, but it is
 `0730 postfix:postdrop` and `NoNewPrivileges` suppresses the setgid bit `postdrop`

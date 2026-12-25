@@ -77,7 +77,7 @@ func cmdCheck(args []string) int {
 	if *afterUpdate {
 		return cmdCheckAfterUpdate(*cfgPath, runDir())
 	}
-	results := runChecks(*cfgPath, runDir())
+	results := withAlertProblem(runChecks(*cfgPath, runDir()), daemonAlertProblem(runDir()))
 	if *unitStart || os.Getenv(unitStartEnv) == "1" {
 		// ExecStartPre: a failed profile check stops the start before
 		// serve could alert; the same alert goes out from here, with the
@@ -120,6 +120,34 @@ func cmdCheck(args []string) int {
 		}
 	}
 	return rc
+}
+
+// daemonAlertProblem asks the running daemon why it cannot deliver alerts:
+// check itself runs outside the unit's sandbox and cannot tell. "" without
+// a daemon or a finding.
+func daemonAlertProblem(dir string) string {
+	if !daemonRunning(dir) {
+		return ""
+	}
+	var r alertsResp
+	if err := newAPI(dir).get("/api/alerts", &r); err != nil {
+		return ""
+	}
+	return r.Problem
+}
+
+// withAlertProblem turns the "alerts" line of res into a warning with
+// problem ("" changes nothing).
+func withAlertProblem(res []checkResult, problem string) []checkResult {
+	if problem == "" {
+		return res
+	}
+	for i, r := range res {
+		if r.name == "alerts" {
+			res[i] = checkResult{advisory: true, name: r.name, detail: problem}
+		}
+	}
+	return res
 }
 
 func runChecks(cfgPath, dir string) []checkResult {
@@ -578,15 +606,15 @@ func cmdCheckAfterUpdate(cfgPath, dir string) int {
 	for _, l := range g.alert {
 		fmt.Println(l)
 	}
-	msg := fmt.Sprintf("Fan driver module %s is missing or not the installed version for %d bootable kernel(s) (%s). A reboot into such a kernel leaves the fans in BIOS/EC control (n5-fangov will not start) or runs an old driver build.\n%s",
+	msg := fmt.Sprintf("Fan driver module %s is missing, unreadable or not the installed version for %d bootable kernel(s) (%s). A reboot into such a kernel leaves the fans in BIOS/EC control (n5-fangov will not start) or runs an old driver build.\n%s",
 		dkmsKernelObject, len(g.alert), g.source, strings.Join(g.alert, "\n"))
 	sendAlertCooled(dir, newAlerter(), "kernel", msg)
 	return exitFail
 }
 
 // gateResult is the outcome of kernelGate: alert lines (bootable kernels
-// without a usable module), info lines (other kernels, unreadable
-// versions) and the line printed when nothing needs an alert.
+// without a usable module), info lines (other kernels, versions not
+// checked) and the line printed when nothing needs an alert.
 type gateResult struct {
 	alert, info []string
 	okLine      string
@@ -594,9 +622,9 @@ type gateResult struct {
 }
 
 // kernelGate scans root (/lib/modules) for the module of every kernel and,
-// when want is set, compares its version. A missing module or another
-// version on a bootable kernel is an alert line, on any other kernel an
-// info line.
+// when want is set, compares its version. A missing or unreadable module
+// or another version on a bootable kernel is an alert line, on any other
+// kernel an info line. Without modinfo only the presence is checked.
 func kernelGate(root, want, running, toolOut string, toolErr error) (gateResult, error) {
 	var g gateResult
 	kernels, missing, err := scanKernelModules(root, dkmsKernelObject)
@@ -613,7 +641,7 @@ func kernelGate(root, want, running, toolOut string, toolErr error) (gateResult,
 	for _, k := range missing {
 		isMissing[k] = true
 	}
-	compared := 0 // modules whose version was read and compared with want
+	compared := 0 // bootable kernels whose module version was read and compared with want
 	for _, k := range kernels {
 		var line string
 		switch {
@@ -621,13 +649,15 @@ func kernelGate(root, want, running, toolOut string, toolErr error) (gateResult,
 			line = kernelMissingLine(k)
 		case want != "":
 			got, err := moduleVersionOf(kernelModulePath(root, k, dkmsKernelObject))
-			if err == nil {
+			if err == nil && relevant[k] {
 				compared++
 			}
 			switch {
-			case err != nil:
-				g.info = append(g.info, fmt.Sprintf("kernel %s: fan driver module version not readable (%v), version check skipped", k, err))
+			case errors.Is(err, exec.ErrNotFound): // no modinfo: nothing is known about the module
+				g.info = append(g.info, fmt.Sprintf("kernel %s: fan driver module version not checked (%v)", k, err))
 				continue
+			case err != nil: // damaged or truncated: the kernel will not load it either
+				line = fmt.Sprintf("kernel %s: fan driver module not readable (modinfo: %v) - %s", k, err, reinstallHint())
 			case got != want:
 				line = kernelStaleLine(k, got, want)
 			default:
@@ -642,7 +672,7 @@ func kernelGate(root, want, running, toolOut string, toolErr error) (gateResult,
 			g.info = append(g.info, line+" (not selected for boot, info only)")
 		}
 	}
-	// the OK line names a version only when at least one module was
+	// the OK line names a version only when a bootable kernel's module was
 	// actually compared with it (audit 2026-10-16 G2)
 	verNote := ""
 	if want != "" && compared > 0 {

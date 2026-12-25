@@ -10,7 +10,7 @@ the running daemon and fall back to the files or `state.json` when it is down
 | Subcommand | Flags | Does |
 |---|---|---|
 | `setup` | `--listen local\|lan\|HOST:PORT`, `--user U`, `--password-file F` \| `--password -`, `--profile auto\|n5pro\|nct67xx\|it87xx\|monitor`, `--yes`, `--fresh` | write the config for this machine; interactive when flags are missing, `--yes` asks nothing and needs every flag; an existing file is backed up and everything setup does not ask for is kept (`--fresh`: nothing) — [Setup](03-setup.md#running-setup-again) |
-| `serve` | `--dry-run`, `--run-dir DIR`, `--state-dir DIR`, `--listen ADDR` (`none` = no TCP listener) | run the daemon (the unit's `ExecStart`); `--dry-run` reads sensors and logs decisions without writing pwm |
+| `serve` | `--dry-run`, `--run-dir DIR`, `--state-dir DIR`, `--listen ADDR` (`none` = no TCP listener) | run the daemon (the unit's `ExecStart`); `--dry-run` reads sensors and logs decisions without writing pwm, beside a running daemon if you like ([below](#dry-run-of-the-daemon)) |
 | `status` | — | channels, temperatures, duty, RPM, mode, assist (`-` no table, `off`, `0`, `+45 amdgpu`) (*socket*, else `state.json`) |
 | `set <ch> <duty\|NN%>` | — | manual override for one channel (*socket*; limits and stall guard still apply) |
 | `auto <ch\|all>` | — | back to the curve (*socket*) |
@@ -283,6 +283,27 @@ drops the lock when the process ends, also on `kill -9`. A daemon that hangs in 
 driver call cannot end and keeps the lock; `failsafe` recognises it and sets the safe
 state anyway. `serve --dry-run` and
 `validate --dry-run` take no lock.
+
+## Dry run of the daemon
+
+```
+n5-fangov serve --dry-run --listen none
+```
+
+reads the live config and sensors and logs what it would write. It leaves the running daemon
+alone: history, alerts, events, sessions, tokens and config versions stay in memory, the log
+file is not opened, schedules do not switch presets, and socket, certificate and cooldown stamps are in a temporary run directory (named in
+the first log line, removed at the end). `N5FANGOV_RUN_DIR=<that directory> n5-fangov status`
+talks to it. `--run-dir` and `--state-dir` name directories to use and keep instead; the
+environment variables do not.
+
+- Without `--listen none` it wants the address of `[web]`, which the running daemon holds;
+  give another one with `--listen`.
+- Alerts are delivered over the configured transport, with a cooldown of their own.
+- What you change on its dashboard or through its socket changes the live files: the config
+  file (without keeping a version), the presets, and an uploaded certificate beside the
+  config, which a certificate reset deletes. Use `--config` with a copy in another directory
+  to try changes; the presets are the live ones even then.
 
 ## API tokens
 

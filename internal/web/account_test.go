@@ -3,6 +3,7 @@ package web
 import (
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -39,6 +40,18 @@ func (a *fakeAccount) Update(user, hash string) (AuthConfig, error) {
 	}
 	a.updates = append(a.updates, [2]string{user, hash})
 	return a.cfg, nil
+}
+
+// Rehash is recorded like an Update of the hash.
+func (a *fakeAccount) Rehash(was AuthConfig, hash string) (AuthConfig, bool, error) {
+	a.mu.Lock()
+	same := a.cfg.User == was.User && a.cfg.PasswordHash == was.PasswordHash
+	a.mu.Unlock()
+	if !same {
+		return AuthConfig{}, false, nil
+	}
+	cfg, err := a.Update("", hash)
+	return cfg, err == nil, err
 }
 
 // ---- account ----------------------------------------------------------------
@@ -313,7 +326,7 @@ func TestLegacyHashUpgraded(t *testing.T) {
 	}
 }
 
-// gatedAccount blocks the first Update until released so a second
+// gatedAccount blocks the first write until released so a second
 // verification can arrive while the first one is mid-rewrite.
 type gatedAccount struct {
 	*fakeAccount
@@ -321,13 +334,72 @@ type gatedAccount struct {
 	release chan struct{}
 }
 
-func (g *gatedAccount) Update(user, hash string) (AuthConfig, error) {
+func (g *gatedAccount) gate() {
 	select {
 	case g.entered <- struct{}{}:
 		<-g.release
 	default:
 	}
+}
+
+func (g *gatedAccount) Update(user, hash string) (AuthConfig, error) {
+	g.gate()
 	return g.fakeAccount.Update(user, hash)
+}
+
+func (g *gatedAccount) Rehash(was AuthConfig, hash string) (AuthConfig, bool, error) {
+	g.gate()
+	return g.fakeAccount.Rehash(was, hash)
+}
+
+// TestLegacyUpgradeKeepsNewPassword: a password changed between the
+// verification and the upgrade of a legacy hash stays, in the file and in
+// effect, whether the change came through the API or only into the file.
+func TestLegacyUpgradeKeepsNewPassword(t *testing.T) {
+	legacy := AuthConfig{Mode: "basic", User: "admin", PasswordHash: LegacyPasswordHash("admin", "pw")}
+
+	// into the file only (n5-fangov passwd): the credentials in effect are
+	// still the legacy ones, the upgrade is given up for good
+	e, acc, _, _ := storesEnv(t, legacy)
+	changed := PasswordHash("admin", "new-password")
+	acc.mu.Lock()
+	acc.cfg.PasswordHash = changed
+	acc.mu.Unlock()
+	for i := 0; i < 2; i++ {
+		wantCode(t, e.do(t, "PUT", "/api/override/cpu", `{"duty":10}`, basicAuth("admin", "pw")), 200)
+	}
+	if got := acc.Current().PasswordHash; got != changed || len(acc.updates) != 0 {
+		t.Errorf("file hash %q after the upgrade, want the changed one; updates %v", got, acc.updates)
+	}
+	if n := strings.Count(e.logLines(), "not upgraded"); n != 1 {
+		t.Errorf("logged %d times: %s", n, e.logLines())
+	}
+
+	// through the API, while a verified sign-in is about to upgrade
+	e2 := newEnv(t, legacy)
+	g := &gatedAccount{fakeAccount: &fakeAccount{cfg: legacy}, entered: make(chan struct{}), release: make(chan struct{})}
+	e2.withDeps(t, legacy, func(d *Deps) { d.Account = g; d.SessionFile = "" })
+	res := make(chan bool, 1)
+	go func() {
+		rec, req := httptest.NewRecorder(), httptest.NewRequest("POST", "/api/account/password", nil)
+		res <- e2.srv.applyAccount(rec, req, "password", "", changed)
+	}()
+	select {
+	case <-g.entered: // the change writes the file, the swap follows
+	case <-time.After(10 * time.Second):
+		t.Fatal("the password change never reached the store")
+	}
+	up := make(chan struct{})
+	go func() { defer close(up); e2.srv.upgradeLegacyHash("admin", "pw") }()
+	time.Sleep(20 * time.Millisecond)
+	close(g.release)
+	<-up
+	if !<-res {
+		t.Fatal("password change failed")
+	}
+	if got := e2.srv.authCfg().PasswordHash; got != changed || g.Current().PasswordHash != changed {
+		t.Errorf("in effect %q, file %q, want the new password", got, g.Current().PasswordHash)
+	}
 }
 
 // TestLegacyHashUpgradeSerialised: two successful verifications
@@ -356,7 +428,7 @@ func TestLegacyHashUpgradeSerialised(t *testing.T) {
 	n := len(acc.updates)
 	acc.mu.Unlock()
 	if n != 1 {
-		t.Fatalf("Account.Update called %d times", n)
+		t.Fatalf("the account store was written %d times", n)
 	}
 	if cur := e.srv.authCfg(); !strings.HasPrefix(cur.PasswordHash, "pbkdf2$") || !VerifyPassword("admin", "pw", cur.PasswordHash) {
 		t.Fatalf("credentials in effect = %+v", cur)
